@@ -51,4 +51,15 @@ describe("polygonGeometry", () => {
     expect(n).toHaveLength(3);
     expect(n[2]!.x).toBeCloseTo(-1);
   });
+
+  it("colours each vertex, dimmed by its shade, only if there are colours", () => {
+    const normal = { x: 0, y: 1, z: 0 };
+    expect(polygonGeometry([{ vertices: square, normal }]).hasAttribute("color")).toBe(false);
+    const g = polygonGeometry([
+      { vertices: square, normal, colour: "#ffffff", shade: (p) => 1 - p.x / 2 },
+    ]);
+    const [p, c] = [g.getAttribute("position"), g.getAttribute("color")];
+    expect(c.count).toBe(p.count);
+    for (let i = 0; i < p.count; i++) expect(c.getY(i)).toBeCloseTo(1 - p.getX(i) / 2);
+  });
 });
