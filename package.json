@@ -11,6 +11,7 @@
     "fmt": "oxfmt",
     "test": "vitest run --passWithNoTests",
     "ai:stats": "node scripts/ai-stats.ts",
+    "ai:timing": "node scripts/ai-timing.ts",
     "icons": "node scripts/icons.ts",
     "coverage": "vitest run --coverage",
     "bundle:budget": "node scripts/bundle-budget.ts"
