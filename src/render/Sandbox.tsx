@@ -55,6 +55,7 @@ const EVENT_COLOUR: Record<SimEvent["type"], string> = {
   outOfCourt: "#ff5d5d",
   playerHit: "#ff9f1c",
   restOnFloor: "#adb5bd",
+  lodged: "#adb5bd",
 };
 
 interface Shot {

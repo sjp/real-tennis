@@ -30,4 +30,6 @@ export type SimEvent = EventBase &
     | { readonly type: "outOfCourt" }
     | { readonly type: "playerHit"; readonly player: string }
     | { readonly type: "restOnFloor" }
+    /** Stopped between the Grille Penthouse and the Tambour's end, out of reach. */
+    | { readonly type: "lodged" }
   );

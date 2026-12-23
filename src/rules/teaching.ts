@@ -46,6 +46,7 @@ export type TeachingId =
   // Lets (Law 10).
   | "letNotReady"
   | "letHindrance"
+  | "letLodged"
   // Scoring.
   | "coinToss"
   | "suddenDeath"
@@ -146,6 +147,7 @@ export const TEACHING: Readonly<Record<TeachingId, { law: string; text: string }
   },
   letNotReady: { law: "10(c)(i)", text: "Let: the receiver wasn't ready" },
   letHindrance: { law: "10", text: "Let: the players got in each other's way" },
+  letLodged: { law: "10", text: "Let: the ball stuck on the penthouse" },
   coinToss: { law: "7.1", text: "The toss decides who serves first" },
   suddenDeath: { law: "12.1(b)", text: "Forty-all: the next rest wins the game" },
   game: { law: "12.1", text: "Game" },

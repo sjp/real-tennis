@@ -269,7 +269,7 @@ const SLEEP_SPEED = 0.01;
 const NICK_WINDOW = 0.01;
 /** Most contacts resolved in one step. */
 const MAX_CONTACTS = 8;
-/** Rolling resistance on the floor or a ledge, as a fraction of g (⚠ verify). */
+/** Rolling resistance on the floor, a ledge or a roof's gutter, as a fraction of g (⚠ verify). */
 const ROLLING_RESISTANCE = 0.03;
 
 interface Hit {
@@ -388,6 +388,9 @@ export function step(
   let rolling = false;
   /** The opening whose ledge the ball rolls on. */
   let ledge: OpeningId | null = null;
+  /** Resting contacts with a roof and the Tambour, which together hold the ball (245). */
+  let onRoof = false;
+  let onTambour = false;
   const emit = (e: SimEvent) => {
     if (s.live) events.push(e);
   };
@@ -451,6 +454,9 @@ export function step(
         if (s.bounces === 0) touchFloor(at);
       } else if ("kind" in body && body.kind === "polygon" && body.ledge !== null) {
         ledge = body.ledge;
+      } else if ("kind" in body && body.kind === "polygon") {
+        onRoof ||= body.surface.startsWith("penthouse");
+        onTambour ||= body.surface === "tambour";
       }
       continue;
     }
@@ -496,19 +502,26 @@ export function step(
     ball = { ...ball, velocity: ZERO, spin: ZERO };
   }
 
-  if (rolling || ledge !== null) {
+  const gutter = onRoof && onTambour;
+  if (rolling || ledge !== null || gutter) {
     // Only the motion along the surface: gravity's pull this step isn't rolling.
     const v = ball.velocity;
     const speed = Math.hypot(v.x, v.z);
     const slowed = Math.max(0, speed - ROLLING_RESISTANCE * p.gravity * dt);
     const k = speed > 0 ? slowed / speed : 0;
     ball = { ...ball, velocity: vec(v.x * k, v.y, v.z * k) };
-    if (ledge !== null) {
+    if (ledge !== null || gutter) {
       // At rest on its ledge, a ball has entered an opening (Law 2). One still
       // spinning isn't at rest: it could yet roll back into court.
       const spinning = Math.hypot(ball.spin.x, ball.spin.z) * p.radius;
-      if (slowed < SLEEP_SPEED && spinning < SLEEP_SPEED) {
-        const at = { time: s.time, position: ball.position };
+      const still = slowed < SLEEP_SPEED && spinning < SLEEP_SPEED;
+      const at = { time: s.time, position: ball.position };
+      if (still && ledge === null) {
+        emit({ ...at, type: "lodged", surface: "tambour" });
+        ball = { ...ball, velocity: ZERO, spin: ZERO };
+        s.asleep = true;
+        s.live = false;
+      } else if (still && ledge !== null) {
         emit({ ...at, type: "enteredOpening", opening: ledge, surface: `opening:${ledge}` });
         s.captured = ledge;
         s.live = false;

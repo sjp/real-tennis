@@ -276,6 +276,11 @@ class Rally {
         if (s.drop === null && e.type === "floorBounce") return this.next({ drop: side });
         return this.fallAt(floor(e.position));
       }
+      case "lodged":
+        // The Laws don't cover it, so the Marker's discretion (Law 10) (245).
+        return s.crossed
+          ? this.decide({ kind: "let", reason: "letLodged" })
+          : this.lose(striker, "notOverNet");
       default:
         return this.next({});
     }

@@ -550,6 +550,33 @@ describe("lets (Law 10)", () => {
   ] as const)("calls a let for %s", (reason, id) => {
     expect(outcome([...goodService, { type: "let", reason }])).toEqual({ kind: "let", reason: id });
   });
+
+  describe("a ball lodged against the Tambour (245)", () => {
+    const lodged: SimEvent = { ...at(-hw, 2.2, hl), type: "lodged", surface: "tambour" };
+
+    it("is a let once it has passed the net", () => {
+      expect(
+        outcome([...goodService, hit(R, 3), cross("hazard"), hit(S, -3), cross("service"), lodged]),
+      ).toEqual({
+        kind: "let",
+        reason: "letLodged",
+      });
+    });
+
+    it("loses the rest for a striker who hasn't passed the net", () => {
+      expect(outcome([...goodService, hit(R, 3), lodged])).toMatchObject({
+        winner: S,
+        reason: "notOverNet",
+      });
+    });
+
+    it("is a fault for a service, which never drops", () => {
+      expect(outcome([...goodService.slice(0, 4), lodged])).toEqual({
+        kind: "fault",
+        reason: "faultDrop",
+      });
+    });
+  });
 });
 
 describe("rally", () => {

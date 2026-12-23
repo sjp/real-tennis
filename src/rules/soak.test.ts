@@ -62,7 +62,7 @@ function randomInput(random: () => number): RallyInput {
       surface: "net",
     };
   if (r < 0.95) return { ...base, type: "tambourHit", surface: "tambour" };
-  return { ...base, type: pick(["nick", "restOnFloor"] as const), surface: "floor" };
+  return { ...base, type: pick(["nick", "restOnFloor", "lodged"] as const), surface: "floor" };
 }
 
 /** Half the time the service is good, so the rest goes on into open play. */

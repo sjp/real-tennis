@@ -210,6 +210,10 @@ export const EXPLANATIONS: Readonly<Record<TeachingId, Explanation>> = {
     title: "Let: hindrance",
     text: "The players got in each other's way, so the Marker calls a let and the rest is replayed. Any service fault before it still stands.",
   },
+  letLodged: {
+    title: "Let: ball stuck",
+    text: "The ball stopped on the Grille Penthouse, against the Tambour, so it can't be played. The Marker calls a let and the rest is replayed. Any service fault before it still stands.",
+  },
   // Scoring.
   coinToss: {
     title: "The toss",
