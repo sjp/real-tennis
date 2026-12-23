@@ -147,7 +147,13 @@ export function feedDrop(court: CourtDefinition, state: PracticeState): Practice
     position: ball.position,
     surface: "net",
   }).state;
-  return { ...state, serve: null, rally: over, sim: initialState(ball, state.sim.time) };
+  return {
+    ...state,
+    serve: null,
+    dropFeed: true,
+    rally: over,
+    sim: initialState(ball, state.sim.time),
+  };
 }
 
 /** The machine's feeds land at least this far from the net. */
@@ -176,6 +182,7 @@ export function feedMachine(
   return {
     ...state,
     serve: null,
+    dropFeed: false,
     rally: practiceRally(world.court, state.end, MACHINE_ID),
     sim: initialState({ position: from, velocity, spin }, state.sim.time),
   };
@@ -202,6 +209,7 @@ export function startServe(court: CourtDefinition, state: PracticeState): Practi
     end: "service",
     serve: "ready",
     swing: null,
+    dropFeed: false,
     rally: practiceRally(court, "service"),
     motion: { position: serveSpot(court), velocity: { x: 0, z: 0 } },
   };

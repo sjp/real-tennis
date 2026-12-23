@@ -164,6 +164,9 @@ describe("auto-hit (130, 131)", () => {
     expect(run(straight, 2).events.map((e) => e.type)).toContain("playerHit");
   });
 
+  /** Ready for any ball but a drop feed, which auto-hit times differently (249). */
+  const waiting = { ...fed, dropFeed: false };
+
   it("grades by how near the ball is to the body, never worse than good", () => {
     const { x, z } = fed.motion.position;
     const right = rightX(fed.end);
@@ -171,32 +174,32 @@ describe("auto-hit (130, 131)", () => {
       ...fed.sim,
       ball: { position: vec(x + right * side, y, z), velocity: ZERO, spin: ZERO },
     });
-    expect(autoContact(fed, at(0))).toMatchObject({
+    expect(autoContact(waiting, at(0))).toMatchObject({
       backhand: false,
       timing: { grade: "perfect" },
     });
-    expect(autoContact(fed, at(0.6))).toMatchObject({ timing: { grade: "perfect" } });
-    expect(autoContact(fed, at(-0.6))).toMatchObject({ backhand: true });
-    expect(autoContact(fed, at(1.2))?.timing.grade).toBe("good");
-    expect(autoContact(fed, at(1.3))).toBeNull();
+    expect(autoContact(waiting, at(0.6))).toMatchObject({ timing: { grade: "perfect" } });
+    expect(autoContact(waiting, at(-0.6))).toMatchObject({ backhand: true });
+    expect(autoContact(waiting, at(1.2))?.timing.grade).toBe("good");
+    expect(autoContact(waiting, at(1.3))).toBeNull();
     // Low skidders and high rebounds count.
-    expect(autoContact(fed, at(0.6, 0.12))).not.toBeNull();
-    expect(autoContact(fed, at(0.6, 2.15))).not.toBeNull();
+    expect(autoContact(waiting, at(0.6, 0.12))).not.toBeNull();
+    expect(autoContact(waiting, at(0.6, 2.15))).not.toBeNull();
   });
 
   it("never touches the player's own shot, a serve, or a swing in progress", () => {
     const c = idealContact(fed.motion, fed.end, false);
     const sim = { ...fed.sim, ball: { position: c, velocity: ZERO, spin: ZERO }, lastHitTime: 4 };
-    expect(autoContact({ ...fed, struck: 3 }, sim)).not.toBeNull();
-    expect(autoContact({ ...fed, struck: 4 }, sim)).toBeNull();
-    expect(autoContact({ ...fed, serve: "tossed" }, sim)).toBeNull();
-    const swinging = run(fed, STEP, swing).state;
+    expect(autoContact({ ...waiting, struck: 3 }, sim)).not.toBeNull();
+    expect(autoContact({ ...waiting, struck: 4 }, sim)).toBeNull();
+    expect(autoContact({ ...waiting, serve: "tossed" }, sim)).toBeNull();
+    const swinging = run(waiting, STEP, swing).state;
     expect(autoContact(swinging, sim)).toBeNull();
   });
 
   describe("never strikes a ball it would lose on (231)", () => {
     // A hazard-end player by the net, the ball beside them on the far side.
-    const near = { ...fed, id: "r", end: "hazard" as const, rally: null };
+    const near = { ...waiting, id: "r", end: "hazard" as const, rally: null };
     near.motion = { position: { x: 0, z: 0.6 }, velocity: { x: 0, z: 0 } };
     const sim = { ...fed.sim, ball: { position: vec(0.05, 1, -0.3), velocity: ZERO, spin: ZERO } };
     const rest = startRally({ court, server: "s", receiver: "r", playingFor: null }, "s");
@@ -248,6 +251,56 @@ describe("auto-hit (130, 131)", () => {
       expect(
         soonFrom({ ...near, motion: { ...near.motion, position: { x: 4, z: -13 } } }, 1),
       ).toBeNull();
+    });
+  });
+
+  describe("lets a drop feed bounce, and strikes it at the top of its rise (249)", () => {
+    const from = (end: Side, x: number, depth: number, shot: PracticeState["shot"]) =>
+      feedDrop(court, {
+        ...initialPractice(world),
+        end,
+        shot,
+        motion: {
+          position: { x, z: end === "service" ? -depth : depth },
+          velocity: { x: 0, z: 0 },
+        },
+      });
+    const both = ["service", "hazard"] as const;
+
+    it.each(both)("so a drive from mid-court clears the net, from the %s end", (end) => {
+      for (const depth of [6.5, hl / 2, 9]) {
+        for (const x of [-3, 0, 3]) {
+          const { events } = run(from(end, x, depth, "drive"), 3, IDLE, true);
+          const types = events.map((e) => e.type);
+          expect(types.slice(0, 3)).toEqual(["floorBounce", "racketHit", "netCrossed"]);
+          expect(events[1]!.position.y).toBeGreaterThan(0.4);
+        }
+      }
+    });
+
+    it.each(both)("and a cut or lob does from right by the net, from the %s end", (end) => {
+      for (const shot of ["cut", "lob"] as const) {
+        for (const x of [-3, 0, 3]) {
+          const { events } = run(from(end, x, 0.65, shot), 3, IDLE, true);
+          expect(events.find((e) => e.type.startsWith("net"))?.type).toBe("netCrossed");
+        }
+      }
+    });
+
+    it("even if the player walks slowly past it, but sooner if they run past it", () => {
+      const first = (y: number) => {
+        const forward = { ...IDLE, move: { x: 0, y } };
+        return run(from("service", 0, 7, "cut"), 2, forward, true).events[0]!;
+      };
+      expect(first(0.3).type).toBe("floorBounce");
+      expect(first(1).type).toBe("racketHit");
+      expect(first(1).position.y).toBeGreaterThan(0.5);
+    });
+
+    it("but not a ball from the machine, or a serve", () => {
+      expect(fed.dropFeed).toBe(true);
+      expect(feedMachine(world, fed, seeded(1)).dropFeed).toBe(false);
+      expect(startServe(court, fed).dropFeed).toBe(false);
     });
   });
 

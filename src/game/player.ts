@@ -43,6 +43,10 @@ const STRETCH = 1.5;
 export const AUTO_REACH = 1.25;
 /** Closer than this, the ball is about to hit the body, so it's struck now. */
 const AUTO_BODY = 0.6;
+/** The same for a drop feed, which comes slowly, so it can be left until it's about to touch. */
+const FEED_BODY = 0.4;
+/** Run past a drop feed in the air, and it's volleyed if it's this high; lower, it soon bounces. */
+const FEED_VOLLEY = 0.5;
 /** The heights an auto-hit takes the ball at: wider than a timed swing's. */
 const AUTO_LOW = 0.1;
 const AUTO_HIGH = 2.2;
@@ -74,6 +78,8 @@ export interface Athlete {
   readonly serve: "ready" | "tossed" | null;
   /** When this athlete last struck the ball, so auto-hit leaves their own shot alone. */
   readonly struck: number | null;
+  /** The ball was fed to them as a drop feed, so auto-hit lets it bounce (249). Practice only. */
+  readonly dropFeed?: boolean;
 }
 
 /** Things the game reports beyond the physics, for the HUD and 050. */
@@ -187,7 +193,8 @@ export interface Action {
  * Whether to strike the ball automatically this step (130, 131). Rally balls
  * only: never a serve, never the athlete's own shot, and not during a manual
  * swing. It fires when the ball is within AUTO_REACH of the body, at its
- * closest approach, or straight away if it's about to hit the body.
+ * closest approach, or straight away if it's about to hit the body. A drop
+ * feed is struck at the top of its bounce instead (249).
  *
  * Given the rest, it never makes a stroke the rules would lose on, e.g. a
  * ball that hasn't crossed the net (231). Without one, it only takes balls on
@@ -202,7 +209,7 @@ export function autoContact(
   if (!sim.live || sim.asleep || sim.captured !== null || sim.lastHitTime === a.struck) return null;
   const b = sim.ball.position;
   if (!legalStroke(a, sim, rest)) return null;
-  if (!inReach(a.motion, b, madd(b, sim.ball.velocity, STEP))) return null;
+  if (!ripe(a, a.motion, b, sim.ball.velocity, sim.bounces)) return null;
   const d = nearness(a.motion, b);
   const { x, z } = a.motion.position;
   // Whichever side of the body it's on; dead centre is a forehand.
@@ -245,15 +252,15 @@ export function autoSoon(
     if (!b) return null;
     // As `autoContact` sees it: straight on, whatever it's about to bounce off.
     const moving = i > 0 && before ? scale(sub(b, before), 1 / STEP) : sim.ball.velocity;
-    const next = madd(b, moving, STEP);
     const t = i * STEP;
     const position = clampToEnd(court, params, a.end, { x: p.x + v.x * t, z: p.z + v.z * t });
     const motion = { position, velocity: v };
-    if (!inReach(motion, b, next)) continue;
+    const passed = events.filter((e) => e.time > sim.time && e.time <= sim.time + t);
+    const bounces = sim.bounces + passed.filter((e) => e.type === "floorBounce").length;
+    if (!ripe(a, motion, b, moving, bounces)) continue;
     // The rest as it will stand by then, e.g. once the ball has crossed the net.
     let then = rest;
-    for (const e of events) {
-      if (e.time <= sim.time || e.time > sim.time + t) continue;
+    for (const e of passed) {
       if (e.type === "outOfCourt" || e.type === "restOnFloor") return null;
       if (then) then = judge(then, e).state;
     }
@@ -263,12 +270,27 @@ export function autoSoon(
   return null;
 }
 
-/** Whether a ball at `b`, going to `next`, is as near as it will come, and near enough. */
-function inReach(m: Motion, b: Vec3, next: Vec3): boolean {
+/** Whether a ball at `b` is in reach, and as near as it will come, so it's time to strike it. */
+function ripe(a: Athlete, m: Motion, b: Vec3, velocity: Vec3, bounces: number): boolean {
   const d = nearness(m, b);
   if (d > AUTO_REACH) return false;
-  const then = nearness(m, next);
+  if (a.dropFeed) return feedRipe(a, m, b, velocity, bounces);
+  const then = nearness(m, madd(b, velocity, STEP));
   return then >= d || then <= AUTO_BODY;
+}
+
+/**
+ * The same for a drop feed in reach: once it has bounced and stopped rising.
+ * It's struck sooner only if it would be lost, as the athlete runs into it,
+ * past it or away from it.
+ */
+function feedRipe(a: Athlete, m: Motion, b: Vec3, velocity: Vec3, bounces: number): boolean {
+  if (bounces > 0 && velocity.y <= 0) return true;
+  const passed = (b.z - m.position.z) * forwardZ(a.end) <= 0;
+  if (passed && bounces === 0 && b.y >= FEED_VOLLEY) return true;
+  const closing = sub(velocity, vec(m.velocity.x, 0, m.velocity.z));
+  const then = nearness(m, madd(b, closing, STEP));
+  return then <= FEED_BODY || then > AUTO_REACH;
 }
 
 /** A ball at `b` from the body's place on the floor. */
