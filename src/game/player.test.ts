@@ -47,6 +47,7 @@ const swingThrough = (p: Vec3, i: number, serve = false): Swinging => ({
   path: Array.from({ length: CONTACT + 20 }, (_, j) => (j === i ? p : FAR)),
   backhand: false,
   contact: false,
+  at: null,
   serve,
 });
 
@@ -134,7 +135,7 @@ describe("act", () => {
 
     const done: Athlete = {
       ...athlete,
-      swing: { start: 0, path: [], backhand: false, contact: true, serve: false },
+      swing: { start: 0, path: [], backhand: false, contact: true, at: null, serve: false },
     };
     const end = SWING_TIME + FOLLOW_THROUGH;
     expect(act(world, done, held(FAR, end - STEP), IDLE).athlete.swing).not.toBeNull();

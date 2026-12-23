@@ -8,7 +8,7 @@ import { startRally } from "../rules/rally.ts";
 import { SWING_TIME } from "../player/timing.ts";
 import type { SimEvent } from "../sim/events.ts";
 import { vec, ZERO, type Vec3 } from "../sim/vec.ts";
-import { createWorld, initialState, STEP } from "../sim/world.ts";
+import { createWorld, initialState, predict, STEP } from "../sim/world.ts";
 import { seeded } from "../util/random.ts";
 import {
   changeEnds,
@@ -19,7 +19,14 @@ import {
   startServe,
   type PracticeState,
 } from "./practice.ts";
-import { autoContact, idealContact, rightX, type Notice } from "./player.ts";
+import {
+  autoContact,
+  autoSoon,
+  idealContact,
+  rightX,
+  type AutoSoon,
+  type Notice,
+} from "./player.ts";
 
 const world = createWorld(court);
 const hl = court.floor.length / 2;
@@ -205,6 +212,42 @@ describe("auto-hit (130, 131)", () => {
     it("but still after it dropped on this side and came back", () => {
       const back = { ...rest, crossed: true, cameBack: true, drop: "hazard" as const };
       expect(autoContact(near, sim, back)).not.toBeNull();
+    });
+  });
+
+  describe("seen coming, for its backswing (260)", () => {
+    const soonFrom = (s: PracticeState, within = 0.35) =>
+      autoSoon(court, s, s.sim, s.rally, predict(world, s.sim, 1), within);
+
+    it.each([
+      ["standing still", 0],
+      ["running across", 0.6],
+    ])("where and when it then strikes, %s", (_, x) => {
+      const input = { ...IDLE, move: { x, y: 0 } };
+      let s = fed;
+      let soon: AutoSoon | null = null;
+      // Up to speed, then a moment before the hit.
+      for (let i = 0; !soon && i < 3 / STEP; i++) {
+        s = practiceStep(world, s, input, true).state;
+        soon = soonFrom(s);
+      }
+      expect(soon).not.toBeNull();
+      expect(soon!.time - s.sim.time).toBeGreaterThan(0.3);
+      while (!s.swing) s = practiceStep(world, s, input, true).state;
+      expect(s.struck! - soon!.time).toBeCloseTo(0, 1);
+      const at = s.swing.at!;
+      expect(Math.hypot(at.x - soon!.at.x, at.y - soon!.at.y, at.z - soon!.at.z)).toBeLessThan(0.1);
+    });
+
+    it("but not in a swing or a serve, or for a ball it wouldn't strike", () => {
+      const near = run(fed, 0.4).state;
+      expect(soonFrom(near, 1)).not.toBeNull();
+      expect(soonFrom(run(near, STEP, swing).state, 1)).toBeNull();
+      expect(soonFrom({ ...near, serve: "tossed" }, 1)).toBeNull();
+      expect(soonFrom({ ...near, struck: near.sim.lastHitTime }, 1)).toBeNull();
+      expect(
+        soonFrom({ ...near, motion: { ...near.motion, position: { x: 4, z: -13 } } }, 1),
+      ).toBeNull();
     });
   });
 

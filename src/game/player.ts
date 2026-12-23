@@ -1,6 +1,6 @@
-import type { Side } from "../court/types.ts";
+import type { CourtDefinition, Side } from "../court/types.ts";
 import { SHOT_TYPES, type InputState, type ShotType } from "../input/input.ts";
-import { forwardZ, move, standardPlayer, type Motion } from "../player/movement.ts";
+import { clampToEnd, forwardZ, move, standardPlayer, type Motion } from "../player/movement.ts";
 import {
   clearOfMainWall,
   handPosition,
@@ -14,12 +14,13 @@ import { GOOD, grade, PERFECT, POOR, SWING_TIME, type Timing } from "../player/t
 import { rally as judge, type RallyInput, type RallyState } from "../rules/rally.ts";
 import type { SimEvent } from "../sim/events.ts";
 import { hit } from "../sim/racket.ts";
-import { madd, vec, ZERO, type Vec3 } from "../sim/vec.ts";
+import { madd, scale, sub, vec, ZERO, type Vec3 } from "../sim/vec.ts";
 import {
   initialState,
   predict,
   STEP,
   type PlayerCapsule,
+  type Prediction,
   type SimState,
   type World,
 } from "../sim/world.ts";
@@ -54,6 +55,8 @@ export interface Swinging {
   /** Set at contact: which side, and how it went. */
   readonly backhand: boolean;
   readonly contact: boolean;
+  /** Where the ball was at contact, from the body's place on the floor. Null until then. */
+  readonly at: Vec3 | null;
   /** Swung at a tossed ball: a serve. */
   readonly serve: boolean;
 }
@@ -199,10 +202,8 @@ export function autoContact(
   if (!sim.live || sim.asleep || sim.captured !== null || sim.lastHitTime === a.struck) return null;
   const b = sim.ball.position;
   if (!legalStroke(a, sim, rest)) return null;
+  if (!inReach(a.motion, b, madd(b, sim.ball.velocity, STEP))) return null;
   const d = nearness(a.motion, b);
-  if (d > AUTO_REACH) return null;
-  const next = nearness(a.motion, madd(b, sim.ball.velocity, STEP));
-  if (next < d && next > AUTO_BODY) return null;
   const { x, z } = a.motion.position;
   // Whichever side of the body it's on; dead centre is a forehand.
   const backhand = (b.x - x) * rightX(a.end) < 0;
@@ -213,6 +214,65 @@ export function autoContact(
   const error = d <= inner ? 0 : ahead * (PERFECT + late * (GOOD - PERFECT));
   return { timing: grade(error, backhand), backhand };
 }
+
+/** An auto-hit on its way: when it will strike, and where the ball will be from the body. */
+export interface AutoSoon {
+  readonly time: number;
+  readonly at: Vec3;
+}
+
+/**
+ * The auto-hit coming in the next `within` seconds, if the athlete keeps
+ * running as they are. Only for drawing a backswing (260): `autoContact`
+ * alone decides the hit. `prediction` is the ball's path, covering now.
+ */
+export function autoSoon(
+  court: CourtDefinition,
+  a: Athlete,
+  sim: SimState,
+  rest: RallyState | null,
+  prediction: Prediction,
+  within: number,
+): AutoSoon | null {
+  if (a.swing !== null || a.serve !== null || !sim.live || sim.lastHitTime === a.struck)
+    return null;
+  const { path, events, start } = prediction;
+  const { position: p, velocity: v } = a.motion;
+  const first = Math.round((sim.time - start) / STEP);
+  for (let i = 0; i <= within / STEP; i++) {
+    const b = path[first + i];
+    const before = path[first + i - 1];
+    if (!b) return null;
+    // As `autoContact` sees it: straight on, whatever it's about to bounce off.
+    const moving = i > 0 && before ? scale(sub(b, before), 1 / STEP) : sim.ball.velocity;
+    const next = madd(b, moving, STEP);
+    const t = i * STEP;
+    const position = clampToEnd(court, params, a.end, { x: p.x + v.x * t, z: p.z + v.z * t });
+    const motion = { position, velocity: v };
+    if (!inReach(motion, b, next)) continue;
+    // The rest as it will stand by then, e.g. once the ball has crossed the net.
+    let then = rest;
+    for (const e of events) {
+      if (e.time <= sim.time || e.time > sim.time + t) continue;
+      if (e.type === "outOfCourt" || e.type === "restOnFloor") return null;
+      if (then) then = judge(then, e).state;
+    }
+    if (!legalStroke(a, { ...sim, ball: { ...sim.ball, position: b } }, then)) continue;
+    return { time: sim.time + t, at: fromBody(motion, b) };
+  }
+  return null;
+}
+
+/** Whether a ball at `b`, going to `next`, is as near as it will come, and near enough. */
+function inReach(m: Motion, b: Vec3, next: Vec3): boolean {
+  const d = nearness(m, b);
+  if (d > AUTO_REACH) return false;
+  const then = nearness(m, next);
+  return then >= d || then <= AUTO_BODY;
+}
+
+/** A ball at `b` from the body's place on the floor. */
+const fromBody = (m: Motion, b: Vec3): Vec3 => vec(b.x - m.position.x, b.y, b.z - m.position.z);
 
 function legalStroke(a: Athlete, sim: SimState, rest: RallyState | null): boolean {
   const b = sim.ball.position;
@@ -264,6 +324,7 @@ export function act(
         path: swingPath(world, sim),
         backhand: false,
         contact: false,
+        at: null,
         serve: a.serve === "tossed",
       },
     };
@@ -282,7 +343,8 @@ export function act(
       : miss(a.motion, a.end, timed?.backhand ?? false, ball.position);
     const reachable =
       timed !== null && timed.timing.grade !== "miss" && !sim.captured && off <= STRETCH;
-    a = { ...a, swing: { ...swing, contact: true, backhand: timed?.backhand ?? false } };
+    const at = fromBody(a.motion, ball.position);
+    a = { ...a, swing: { ...swing, contact: true, at, backhand: timed?.backhand ?? false } };
     if (!reachable) notices.push({ type: "whiff" });
     else {
       if (serving && overServiceLine(world.court, params, a.motion.position)) {
@@ -319,6 +381,7 @@ export function act(
         path: [],
         backhand: auto.backhand,
         contact: true,
+        at: fromBody(a.motion, sim.ball.position),
         serve: false,
       },
     };
