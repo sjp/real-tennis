@@ -13,6 +13,7 @@ import { SWING_TIME } from "../player/timing.ts";
 import { vec, type Vec3 } from "../sim/vec.ts";
 import { createWorld } from "../sim/world.ts";
 import { seeded } from "../util/random.ts";
+import { drawFigure, type Figure } from "./figure.ts";
 import {
   drawArm,
   racketCentre,
@@ -183,7 +184,7 @@ describe("the arm in a match", () => {
     const config = { players: ids, sets: 1, suddenDeath: false } as const;
     let s = startPlay(world, config, random, { auto: "Player", swing: "Opponent" }).state;
     const memory = { auto: FRESH, swing: FRESH };
-    const drawn: Partial<Record<string, DrawnArm>> = {};
+    const drawn: Partial<Record<string, Figure>> = {};
     const soon = createSoon(world);
     const gaps: Record<(typeof ids)[number], number[]> = { auto: [], swing: [] };
     // Over the most the arm turns (25 rad/s) and the shoulder slides (3 m/s).
@@ -211,12 +212,13 @@ describe("the arm in a match", () => {
       if (i % 4 !== 0 && !hit) continue;
       for (const id of ids) {
         const a = athleteOf(s, id);
-        const last = drawn[id] ?? null;
+        const before = drawn[id] ?? null;
+        const last = before?.arm;
         // Struck at the start of the step.
         const struck = hit?.type === "racketHit" && hit.player === id;
         const time = struck ? a.struck! : s.sim.time;
-        const d = drawArm(last, a, time, id === "auto" ? soon(a, s.sim, s.rally) : null);
-        drawn[id] = d;
+        const coming = id === "auto" ? soon(a, s.sim, s.rally) : null;
+        const { arm: d } = (drawn[id] = drawFigure(before, a, time, coming, s.sim.ball.position));
         if (last && last.athlete.end === a.end && last.athlete.serve === a.serve) {
           const dt = time - last.time;
           fastest.turn = Math.max(fastest.turn, last.pose.arm.angleTo(d.pose.arm) - 25 * dt);
@@ -224,9 +226,8 @@ describe("the arm in a match", () => {
           fastest.slide = Math.max(fastest.slide, slid - 3 * dt);
         }
         if (!struck) continue;
-        const f = forwardZ(a.end);
         const { x, y, z } = a.swing!.at!;
-        const at = vec(x * f, y, z * f);
+        const at = vec(x * forwardZ(a.end), y, z * forwardZ(a.end));
         const across = Math.hypot(at.x, at.z);
         if (y < 0.3 || y > 2.2 || across > 0.85) continue;
         gaps[id].push(gap(centre(d), at));

@@ -285,6 +285,7 @@ function sceneViews(
     return {
       athlete: blendAthlete(athleteOf(prev, id), athleteOf(play, id), t),
       time: blendTime(prev.sim.time, play.sim.time, t),
+      ball: drawnBall(play),
     };
   };
   return {

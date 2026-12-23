@@ -7,6 +7,7 @@ import { SWING_TIME } from "../player/timing.ts";
 import type { Vec3 } from "../sim/vec.ts";
 import { STEP } from "../sim/world.ts";
 import { PLAYER_JUMP } from "./blend.ts";
+import { addTilt, onChest, UPRIGHT, WAIST, type Tilt } from "./stance.ts";
 
 /**
  * The racket arm's pose, drawing only (260). Everything is in the player's
@@ -27,9 +28,15 @@ export const FOREARM = 0.25;
 export const SHOULDER_WIDTH = 0.21;
 export const SHOULDER_Y = standardPlayer.height - 0.38;
 
-/** How the arm is held. The shoulder's turn, then the elbow and wrist bending about its local z. */
+/**
+ * How the arm is held, and the chest that carries it. The shoulder's turn,
+ * then the elbow and wrist bending about its local z.
+ */
 export interface ArmPose {
-  /** The shoulder joint, before the crouch lowers it. */
+  /** The chest's turn to the left, and its tilt. */
+  readonly turn: number;
+  readonly tilt: Tilt;
+  /** The shoulder joint as the chest carries it, before the crouch lowers it. */
   readonly shoulder: Vector3;
   /** Turns the upper arm, which lies along +x, from the shoulder. */
   readonly arm: Quaternion;
@@ -70,6 +77,18 @@ export function racketCentre(p: ArmPose): Vector3 {
   return c;
 }
 
+/** The chest and knees an arm is held on. */
+type Base = Pick<ArmPose, "turn" | "tilt" | "shoulder" | "crouch">;
+
+const SHOULDER = new Vector3(-SHOULDER_WIDTH, SHOULDER_Y, 0);
+
+const base = (turn: number, tilt: Tilt, crouch: number): Base => ({
+  turn,
+  tilt,
+  shoulder: onChest(SHOULDER, turn, tilt),
+  crouch,
+});
+
 /** Axes for the plane of the arm: along `to`, and across it, away from `elbow`. */
 function axes(to: Vector3, elbow: Vector3): Matrix4 {
   const x = to.clone().normalize();
@@ -81,7 +100,8 @@ function axes(to: Vector3, elbow: Vector3): Matrix4 {
  * Bends the arm so the middle of the racket head is at `at`, or as near as it
  * reaches. `elbow` is the way the elbow points.
  */
-function armTo(at: Vector3, shoulder: Vector3, crouch: number, elbow: Vector3): ArmPose {
+function armTo(at: Vector3, on: Base, elbow: Vector3): ArmPose {
+  const { shoulder, crouch } = on;
   const to = at.clone().sub(shoulder);
   to.y += crouch;
   const distance = to.length();
@@ -97,7 +117,7 @@ function armTo(at: Vector3, shoulder: Vector3, crouch: number, elbow: Vector3): 
   const r = reach(angles);
   // `r` leans to the arm's +y as it folds, so the elbow is on its -y side.
   const turn = axes(to, elbow).multiply(new Matrix4().makeRotationZ(-Math.atan2(r.y, r.x)));
-  return { shoulder, arm: new Quaternion().setFromRotationMatrix(turn), ...angles, crouch };
+  return { ...on, arm: new Quaternion().setFromRotationMatrix(turn), ...angles };
 }
 
 /** The knees' bend for the racket to reach down to `at`. */
@@ -108,25 +128,73 @@ function crouchFor(at: Vector3, shoulder: Vector3): number {
   return Math.min(MAX_CROUCH, Math.max(0, shoulder.y - at.y - down));
 }
 
+/** The furthest the chest leans to reach a ball. */
+const MAX_LEAN = (25 * Math.PI) / 180;
+
+/** The chest and knees for the racket to reach `at`: bending for a low ball, leaning to a far one. */
+function reachFor(at: Vector3, turn: number, lean: Tilt): Base {
+  const up = base(turn, lean, 0);
+  const crouch = crouchFor(at, up.shoulder);
+  const way = at.clone().sub(up.shoulder).setY(0).normalize();
+  let best = { on: { ...up, crouch }, short: Infinity };
+  // No further than it needs to: too far, and a high ball is out of reach again.
+  for (let by = 0; by <= MAX_LEAN && best.short > COMFORTABLE; by += MAX_LEAN / 16) {
+    const on = base(turn, addTilt(lean, { forward: way.z * by, side: way.x * by }), crouch);
+    const { x, y, z } = on.shoulder;
+    const short = Math.hypot(at.x - x, at.y + crouch - y, at.z - z);
+    if (short < best.short) best = { on, short };
+  }
+  return best.on;
+}
+
 function mix(a: ArmPose, b: ArmPose, k: number): ArmPose {
   const n = (x: number, y: number) => x + (y - x) * k;
+  const tilt = {
+    forward: n(a.tilt.forward, b.tilt.forward),
+    side: n(a.tilt.side, b.tilt.side),
+  };
   return {
-    shoulder: a.shoulder.clone().lerp(b.shoulder, k),
+    ...base(n(a.turn, b.turn), tilt, n(a.crouch, b.crouch)),
     arm: a.arm.clone().slerp(b.arm, k),
     elbow: n(a.elbow, b.elbow),
     wrist: n(a.wrist, b.wrist),
-    crouch: n(a.crouch, b.crouch),
   };
 }
 
 const v = (x: number, y: number, z: number) => new Vector3(x, y, z);
 
-const SHOULDER = v(-SHOULDER_WIDTH, SHOULDER_Y, 0);
-/** For a backhand the shoulder comes round in front of the chest, so the arm clears it. */
-const ACROSS = v(-0.12, SHOULDER_Y, 0.12);
-
 /** Waiting: the racket up in front, on the right. */
-export const REST = armTo(v(-0.42, 1.12, 0.5), SHOULDER, 0, v(-0.3, -1, -0.3));
+const wait = (on: Base) => {
+  const { x, z } = on.shoulder;
+  return armTo(v(x - 0.21, 1.12 - on.crouch, z + 0.5), on, v(-0.3, -1, -0.3));
+};
+
+/** Ready for the ball: knees bent, leaning a little forwards. */
+const READY: Tilt = { forward: (10 * Math.PI) / 180, side: 0 };
+export const REST = wait(base(0, READY, 0.1));
+/** About to serve, standing up. */
+const STANDING = wait(base(0, UPRIGHT, 0));
+
+/** The same arm on a chest leaning further. */
+const leant = (p: ArmPose, lean: Tilt): ArmPose =>
+  lean.forward === 0 && lean.side === 0
+    ? p
+    : { ...p, ...base(p.turn, addTilt(p.tilt, lean), p.crouch) };
+
+/** The chest's turn at the end of the backswing, at contact and at the end of the follow-through. */
+interface Turns {
+  readonly back: number;
+  readonly hit: number;
+  readonly through: number;
+}
+
+// The right shoulder goes back for a forehand, and comes round in front for a
+// backhand, so the arm clears the chest.
+const TURNS: Record<"forehand" | "backhand" | "serve", Turns> = {
+  forehand: { back: -0.8, hit: 0.1, through: 0.6 },
+  backhand: { back: 1.25, hit: 1, through: 0.1 },
+  serve: { back: -0.6, hit: 0.15, through: 0.7 },
+};
 
 /** Where the middle of the racket is at the end of the backswing and of the follow-through. */
 interface Path {
@@ -175,32 +243,38 @@ const TAKE_BACK = 0.35;
 
 /**
  * The arm `t` seconds after contact, negative before it. The middle of the
- * racket head meets the ball exactly at contact, if it can reach it.
+ * racket head meets the ball exactly at contact, if it can reach it. `lean`
+ * is the chest's lean from running.
  */
-export function strokePose(s: Stroke, t: number): ArmPose {
-  if (t <= -s.lead) return REST;
+export function strokePose(s: Stroke, t: number, lean: Tilt = UPRIGHT): ArmPose {
+  const rest = leant(s.serve === null ? REST : STANDING, lean);
+  if (t <= -s.lead) return rest;
   const at = v(s.at.x, s.at.y, s.at.z);
   const path =
     s.serve === null
       ? (s.backhand ? BACKHAND : FOREHAND)[s.shot]
       : SERVE[SERVE_STYLES[s.serve]!.overarm ? "overarm" : "underarm"];
-  const shoulder = s.backhand ? ACROSS : SHOULDER;
-  const crouch = crouchFor(at, shoulder);
+  const turns = TURNS[s.serve !== null ? "serve" : s.backhand ? "backhand" : "forehand"];
+  const reached = reachFor(at, turns.hit, lean);
   // The elbow hangs down, and in towards the body for a ball by the feet.
   const down = s.backhand ? v(-0.4, -1, 0.3) : v(0.1, -1, -0.6);
-  const contact = armTo(at, shoulder, crouch, down);
+  const contact = armTo(at, reached, down);
   if (t >= 0) {
     const k = Math.min(1, t / FOLLOW_THROUGH);
-    const through = armTo(path.through, s.backhand ? ACROSS : SHOULDER, crouch / 2, down);
+    const through = armTo(path.through, base(turns.through, lean, reached.crouch / 2), down);
     // Slowing to a stop.
     return mix(contact, through, 1 - (1 - k) ** 1.5);
   }
   // A backhand is taken back with the elbow in front of the chest.
-  const full = armTo(path.back, shoulder, crouch / 2, s.backhand ? v(0, -0.5, 1) : down);
+  const full = armTo(
+    path.back,
+    base(turns.back, lean, reached.crouch / 2),
+    s.backhand ? v(0, -0.5, 1) : down,
+  );
   // With less time than a swing takes, it only goes part of the way back.
-  const back = mix(REST, full, Math.min(1, s.lead / SWING_TIME));
+  const back = mix(rest, full, Math.min(1, s.lead / SWING_TIME));
   const k = 1 + t / s.lead;
-  if (k < TAKE_BACK) return mix(REST, back, k / TAKE_BACK);
+  if (k < TAKE_BACK) return mix(rest, back, k / TAKE_BACK);
   return mix(back, contact, ((k - TAKE_BACK) / (1 - TAKE_BACK)) ** 1.5);
 }
 
@@ -221,7 +295,7 @@ const EASE = 0.12;
 const HOPELESS = 1.9;
 
 /** A point `at` from the body in court directions, in the player's frame. */
-const inFrame = (a: Athlete, at: Vec3): Vec3 => {
+export const inFrame = (a: Athlete, at: Vec3): Vec3 => {
   const f = forwardZ(a.end);
   return { x: at.x * f, y: at.y, z: at.z * f };
 };
@@ -271,13 +345,18 @@ function strokeAt(
 /** `from` moved towards `to`, no faster than an arm goes. */
 function follow(from: ArmPose, to: ArmPose, dt: number): ArmPose {
   const step = (a: number, b: number, most: number) => a + Math.min(most, Math.max(-most, b - a));
-  const gap = to.shoulder.clone().sub(from.shoulder);
+  // The furthest the chest's turn and tilt can move the shoulder.
+  const slide =
+    SHOULDER_WIDTH * Math.abs(to.turn - from.turn) +
+    SHOULDER.distanceTo(v(0, WAIST, 0)) *
+      Math.hypot(to.tilt.forward - from.tilt.forward, to.tilt.side - from.tilt.side);
+  const k = Math.min(1, (MAX_SLIDE * dt) / Math.max(slide, 1e-9));
+  const chest = mix(from, to, k);
   return {
-    shoulder: from.shoulder.clone().add(gap.clampLength(0, MAX_SLIDE * dt)),
+    ...base(chest.turn, chest.tilt, step(from.crouch, to.crouch, MAX_SLIDE * dt)),
     arm: from.arm.clone().rotateTowards(to.arm, MAX_TURN * dt),
     elbow: step(from.elbow, to.elbow, MAX_TURN * dt),
     wrist: step(from.wrist, to.wrist, MAX_TURN * dt),
-    crouch: step(from.crouch, to.crouch, MAX_SLIDE * dt),
   };
 }
 
@@ -286,25 +365,27 @@ function follow(from: ArmPose, to: ArmPose, dt: number): ArmPose {
  * never jumps: a stroke that starts or changes without warning is caught up
  * with, and the arm eases to rest after one. It starts afresh when the player
  * is put somewhere else, e.g. for a new rest. `soon` is the auto-hit coming,
- * which is taken back for early.
+ * which is taken back for early, and `lean` the chest's lean from running.
  */
 export function drawArm(
   last: DrawnArm | null,
   athlete: Athlete,
   time: number,
   soon: AutoSoon | null = null,
+  lean: Tilt = UPRIGHT,
 ): DrawnArm {
   const now = strokeAt(athlete, time, soon, last);
   const drawn = { time, athlete, stroke: now?.stroke ?? null };
-  const target = now ? strokePose(now.stroke, now.t) : REST;
+  const rest = leant(athlete.serve ? STANDING : REST, lean);
+  const target = now ? strokePose(now.stroke, now.t, lean) : rest;
   const dt = last ? time - last.time : 0;
   if (!last || dt < 0 || moved(last.athlete, athlete, dt)) return { ...drawn, pose: target };
-  const next = now ? target : mix(last.pose, REST, 1 - Math.exp(-dt / EASE));
+  const next = now ? target : mix(last.pose, rest, 1 - Math.exp(-dt / EASE));
   return { ...drawn, pose: follow(last.pose, next, dt) };
 }
 
 /** Whether the athlete was put somewhere else, rather than running there. */
-function moved(a: Athlete, b: Athlete, dt: number): boolean {
+export function moved(a: Athlete, b: Athlete, dt: number): boolean {
   const { position: p } = a.motion;
   const { position: q } = b.motion;
   const ran = standardPlayer.sprintSpeed * dt;

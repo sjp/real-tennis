@@ -218,12 +218,18 @@ function sceneViews(
         athlete: me(),
         time: time(),
         soon: settings.get().autoHit ? soon(learner(st), simOf(st), rest) : null,
+        ball: drawnBall(blend, st),
       };
     },
     opponent: () => {
-      const them = opponentOf(store.get());
+      const st = store.get();
+      const them = opponentOf(st);
       return them
-        ? { athlete: blendAthlete(opponentOf(blend.prev()), them, blend.t()), time: time() }
+        ? {
+            athlete: blendAthlete(opponentOf(blend.prev()), them, blend.t()),
+            time: time(),
+            ball: drawnBall(blend, st),
+          }
         : { athlete: learner(store.get()), time: 0 };
     },
     assist: () => {

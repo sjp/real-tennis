@@ -152,6 +152,8 @@ function sceneViews(
 ): PlayViews {
   const soon = createSoon(world);
   const drawn = () => blendAthlete(blend.prev(), store.get(), blend.t());
+  const drawnBall = ({ sim }: PracticeState) =>
+    blendVec(blend.prev().sim.ball.position, sim.ball.position, blend.t(), BALL_JUMP);
   return {
     serving: () => store.get().serve !== null,
     player: () => {
@@ -160,6 +162,7 @@ function sceneViews(
         athlete: drawn(),
         time: blendTime(blend.prev().sim.time, s.sim.time, blend.t()),
         soon: settings.get().autoHit ? soon(s, s.sim, s.rally) : null,
+        ball: drawnBall(s),
       };
     },
     assist: () => store.get(),
@@ -169,9 +172,7 @@ function sceneViews(
       return {
         at: me.motion.position,
         end: me.end,
-        ball: s.sim.live
-          ? blendVec(blend.prev().sim.ball.position, s.sim.ball.position, blend.t(), BALL_JUMP)
-          : null,
+        ball: s.sim.live ? drawnBall(s) : null,
         focus: focusOf(explain),
       };
     },
