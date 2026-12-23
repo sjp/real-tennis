@@ -1,7 +1,6 @@
 import { useFrame } from "@react-three/fiber";
 import { memo, useMemo, useRef } from "react";
 import {
-  CanvasTexture,
   CatmullRomCurve3,
   DoubleSide,
   LatheGeometry,
@@ -17,6 +16,7 @@ import {
 import { timeSwing, type Athlete } from "../game/player.ts";
 import { standardPlayer } from "../player/movement.ts";
 import { SERVE_STYLES } from "../player/serve.ts";
+import { blobShadow } from "./blob.ts";
 import { ANKLE, HIP, legPose, SHIN, THIGH } from "./legs.ts";
 import {
   ARM,
@@ -58,23 +58,6 @@ function lathe(profile: readonly (readonly [number, number])[]): LatheGeometry {
     profile.map(([r, y]) => new Vector2(r, y)),
     20,
   );
-}
-
-/** A soft round shadow, drawn once and shared. */
-let shadowTexture: CanvasTexture | null = null;
-function blobShadow(): CanvasTexture {
-  if (shadowTexture) return shadowTexture;
-  const c = document.createElement("canvas");
-  c.width = c.height = 64;
-  const g = c.getContext("2d")!;
-  const r = g.createRadialGradient(32, 32, 0, 32, 32, 32);
-  r.addColorStop(0, "rgba(0,0,0,0.55)");
-  r.addColorStop(0.5, "rgba(0,0,0,0.3)");
-  r.addColorStop(1, "rgba(0,0,0,0)");
-  g.fillStyle = r;
-  g.fillRect(0, 0, 64, 64);
-  shadowTexture = new CanvasTexture(c);
-  return shadowTexture;
 }
 
 const SKIN = "#e0b48c";
