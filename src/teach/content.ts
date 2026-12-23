@@ -97,7 +97,7 @@ export const EXPLANATIONS: Readonly<Record<TeachingId, Explanation>> = {
   dedans: {
     title: "Dedans",
     text: "The Dedans is the big netted opening in the back wall at the service end. A ball struck into it wins the rest outright. Spectators traditionally watch from behind its net.",
-    tip: "From the hazard end, a hard, low ball at the Dedans is the classic attacking shot.",
+    tip: "From the hazard end, a well-timed drive aimed deep goes in. Mistimed, it falls short.",
     feature: "opening:dedans",
   },
   grille: {

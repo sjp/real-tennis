@@ -22,10 +22,9 @@ const ADVICE: Readonly<Record<string, { shot: number; aim: InputState["move"] }>
 };
 
 /** Plays a lesson with the Hard AI standing in for the learner. */
-function playLesson(id: string, seed: number): LessonState {
+function playLesson(id: string, seed: number, advice = ADVICE[id]): LessonState {
   const lesson = LESSONS.find((l) => l.id === id)!;
   const random = seeded(seed);
-  const advice = ADVICE[id];
   let s = startLesson(world, lesson);
   let memory = FRESH;
   for (let i = 0; i < LIMIT && !s.done; i++) {
@@ -64,6 +63,10 @@ function playLesson(id: string, seed: number): LessonState {
 describe("lessons", () => {
   it.each(LESSONS.map((l) => l.id))("%s can be completed", (id) => {
     expect(playLesson(id, 1).done).toBe(true);
+  });
+
+  it("can be completed with a drive into the Dedans, as the openings lesson says (252)", () => {
+    expect(playLesson("openings", 1, { shot: 1, aim: { x: 0, y: 1 } }).done).toBe(true);
   });
 
   it("counts the tambour only off the learner's own stroke", () => {

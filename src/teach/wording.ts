@@ -14,6 +14,7 @@ export const PHRASES: Readonly<Record<string, Readonly<Record<Controls, string>>
     touch: "The Serve button above Swing chooses different serves.",
   },
   hold: { keys: "Hold", touch: "Hold the joystick" },
+  drive: { keys: "drive (1)", touch: "Drive" },
   lob: { keys: "lob (3)", touch: "Lob" },
   holdingBack: { keys: "with back (S) held", touch: "with the joystick held back" },
   rules: { keys: "Press ? at any time for the rules.", touch: "The ❚❚ menu has the rules." },

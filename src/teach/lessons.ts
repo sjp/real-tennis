@@ -114,7 +114,7 @@ export const LESSONS: readonly Lesson[] = [
     title: "Openings",
     intro: [
       "Three openings win the rest outright: the Dedans, the big net behind the service end; the Grille, in the far corner by the Main Wall; and the Winning Gallery, the last gallery under the penthouse at the hazard end.",
-      "From the hazard end the Dedans is the big target. {hold} a direction as you strike to aim: forward to hit deeper, back to hit shorter, left or right to go sideways. A {lob} carries all the way to the back wall.",
+      "From the hazard end the Dedans is the big target. {hold} a direction as you strike to aim: forward to hit deeper, back to hit shorter, left or right to go sideways. A {lob} carries all the way to the back wall. So does a {drive} aimed forward, if you time it well.",
     ],
     goal: "Hit a ball into the Dedans",
     count: 1,
