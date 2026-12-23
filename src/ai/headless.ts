@@ -1,4 +1,4 @@
-import type { InputState } from "../input/input.ts";
+import { SHOT_TYPES, type InputState, type ShotType } from "../input/input.ts";
 import { athleteOf, playStep, startPlay, type PlayState } from "../game/play.ts";
 import { playerCapsule } from "../game/player.ts";
 import type { MatchConfig } from "../rules/match.ts";
@@ -22,9 +22,12 @@ export function viewOf(s: PlayState, id: PlayerId) {
   };
 }
 
+/** How many of each shot a player struck, services left out. */
+export type ShotCounts = Readonly<Record<ShotType, number>>;
+
 /**
  * Plays AI against AI until the match is won or `limit` seconds pass. Returns
- * the final state and every decided rest.
+ * the final state, every decided rest and each player's shots.
  */
 export function playAi(
   world: World,
@@ -33,7 +36,11 @@ export function playAi(
   seed: number,
   limit = Infinity,
   stop: (s: PlayState) => boolean = () => false,
-): { readonly state: PlayState; readonly rests: readonly Rest[] } {
+): {
+  readonly state: PlayState;
+  readonly rests: readonly Rest[];
+  readonly shots: Readonly<Record<PlayerId, ShotCounts>>;
+} {
   const random = seeded(seed);
   let s = startPlay(
     world,
@@ -45,6 +52,12 @@ export function playAi(
     config.players.map((p) => [p, FRESH]),
   );
   const rests: Rest[] = [];
+  const shots = Object.fromEntries(
+    config.players.map((p) => [
+      p,
+      Object.fromEntries(SHOT_TYPES.map((t) => [t, 0])) as Record<ShotType, number>,
+    ]),
+  );
   let strokes = 0;
   while (s.phase !== "over" && s.sim.time < limit && !stop(s)) {
     const inputs: Record<PlayerId, InputState> = {};
@@ -64,11 +77,16 @@ export function playAi(
     const r = playStep(world, s, inputs);
     s = r.state;
     strokes += strokesIn(before, r.events);
+    for (const e of r.events) {
+      if (e.type !== "racketHit") continue;
+      const { swing, shot } = athleteOf(before, e.player);
+      if (!swing?.serve) shots[e.player]![shot]++;
+    }
     const rest = decided(before, s, strokes);
     if (rest) {
       rests.push(rest);
       strokes = 0;
     }
   }
-  return { state: s, rests };
+  return { state: s, rests, shots };
 }

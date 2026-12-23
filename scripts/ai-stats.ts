@@ -6,6 +6,7 @@
 import { playAi } from "../src/ai/headless.ts";
 import { AI_PRESETS, type AiLevel } from "../src/ai/presets.ts";
 import { standardCourt } from "../src/court/standard.ts";
+import { SHOT_TYPES } from "../src/input/input.ts";
 import { createWorld } from "../src/sim/world.ts";
 
 const world = createWorld(standardCourt);
@@ -19,17 +20,22 @@ const presets = { A: AI_PRESETS[levels[0]!], B: AI_PRESETS[levels[1]!] };
 const ways: Record<string, number> = {};
 const games = { A: 0, B: 0 };
 const sets = { A: 0, B: 0 };
+const counts = {
+  A: { drive: 0, cut: 0, lob: 0, boast: 0 },
+  B: { drive: 0, cut: 0, lob: 0, boast: 0 },
+};
 const scores: string[] = [];
 let rests = 0;
 let strokes = 0;
 const started = Date.now();
 for (let seed = Number(first); seed < Number(first) + Number(count); seed++) {
   const config = { players, sets: 1, suddenDeath: false } as const;
-  const { state, rests: played } = playAi(world, config, presets, seed);
+  const { state, rests: played, shots } = playAi(world, config, presets, seed);
   scores.push(players.map((p) => String(state.match.setScores[0]?.[p] ?? 0)).join("–"));
   for (const p of players) {
     games[p] += state.match.setScores[0]?.[p] ?? 0;
     sets[p] += state.match.sets[p] ?? 0;
+    for (const t of SHOT_TYPES) counts[p][t] += shots[p]![t];
   }
   for (const r of played) {
     const o = r.outcome;
@@ -49,6 +55,13 @@ console.log(
 );
 console.log(`Each set: ${scores.join(", ")}`);
 console.log(`${String(rests)} rests, ${(strokes / rests).toFixed(1)} strokes a rest`);
+for (const p of players) {
+  const all = SHOT_TYPES.reduce((n, t) => n + counts[p][t], 0);
+  const each = SHOT_TYPES.map(
+    (t) => `${t} ${String(counts[p][t])} (${((100 * counts[p][t]) / all).toFixed(1)}%)`,
+  );
+  console.log(`${p}'s shots, not counting services: ${each.join(", ")}`);
+}
 const touched = Object.entries(ways)
   .filter(([way]) => way.endsWith("touchedByBall"))
   .reduce((n, [, k]) => n + k, 0);
