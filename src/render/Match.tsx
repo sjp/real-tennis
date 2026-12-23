@@ -51,6 +51,7 @@ import {
   type Chases,
   type Store as StateStore,
 } from "./playState.ts";
+import { createSoon } from "./soon.ts";
 import { useStepLoop } from "./useStepLoop.ts";
 import { world } from "./world.ts";
 
@@ -276,6 +277,7 @@ function sceneViews(
 ): PlayViews & { opponent: PlayerView } {
   const drawnBall = (play: PlayState) =>
     blendVec(blend.prev().sim.ball.position, play.sim.ball.position, blend.t(), BALL_JUMP);
+  const soon = createSoon(world);
   const drawn = (id: string) => {
     const prev = blend.prev();
     const t = blend.t();
@@ -287,7 +289,13 @@ function sceneViews(
   };
   return {
     serving: () => human(game).serve !== null,
-    player: () => drawn(PLAYER_ID),
+    player: () => {
+      const { sim, rally } = game.get().play;
+      return {
+        ...drawn(PLAYER_ID),
+        soon: settings.get().autoHit ? soon(human(game), sim, rally) : null,
+      };
+    },
     opponent: () => drawn(OPPONENT_ID),
     assist: () => {
       const me = human(game);

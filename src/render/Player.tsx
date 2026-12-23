@@ -5,7 +5,6 @@ import {
   DoubleSide,
   LatheGeometry,
   MeshStandardMaterial,
-  Quaternion,
   Shape,
   ShapeGeometry,
   TubeGeometry,
@@ -13,19 +12,21 @@ import {
   Vector3,
   type Group,
 } from "three";
-import { timeSwing, type Athlete } from "../game/player.ts";
+import type { Athlete, AutoSoon } from "../game/player.ts";
 import { standardPlayer } from "../player/movement.ts";
-import { SERVE_STYLES } from "../player/serve.ts";
 import { blobShadow } from "./blob.ts";
 import { ANKLE, HIP, legPose, SHIN, THIGH } from "./legs.ts";
 import {
-  ARM,
-  armAngle,
-  groundstrokeArm,
+  drawArm,
+  FOREARM,
   HANDLE_LENGTH,
   HEAD_LENGTH,
-  serveArm,
-} from "./serveArm.ts";
+  REST,
+  SHOULDER_WIDTH,
+  SHOULDER_Y,
+  UPPER_ARM,
+  type DrawnArm,
+} from "./racketArm.ts";
 
 const DEG = Math.PI / 180;
 
@@ -72,20 +73,12 @@ const GRIP = "#5a3a22";
 const STRINGS = "#f6f1e0";
 const TRIM = "#2f64a8";
 
-/** The racket arm's pivot height. */
-const SHOULDER_Y = standardPlayer.height - 0.38;
 /** The top of the shirt, just above the arm pivots. */
 const SHOULDER_TOP = SHOULDER_Y + 0.03;
-const SHOULDER_WIDTH = 0.21;
 const HIP_WIDTH = 0.095;
 /** Height of the chest band's middle above the belt. */
 const CHEST_BAND = 0.38;
 const HEAD_Y = standardPlayer.height - 0.12;
-/** The free arm. */
-const UPPER_ARM = 0.28;
-const FOREARM = 0.25;
-/** How far the racket elbow sits below the line from shoulder to hand. */
-const ELBOW_DROP = 0.04;
 /** Steps per metre run, how far each foot travels, and how high it lifts. */
 const STEPS_PER_METRE = 1.4;
 const STRIDE = 0.3;
@@ -93,16 +86,6 @@ const LIFT = 0.12;
 /** How far the free arm is held out from the side, and its swing when running. */
 const FREE_ARM_OUT = 25 * DEG;
 const ARM_SWING = 35 * DEG;
-
-/** Position, turn and length of a segment from `a` to `b`, for a y-aligned capsule. */
-function between(a: Vector3, b: Vector3) {
-  const d = b.clone().sub(a);
-  return {
-    position: a.clone().add(b).multiplyScalar(0.5),
-    quaternion: new Quaternion().setFromUnitVectors(new Vector3(0, 1, 0), d.clone().normalize()),
-    length: d.length(),
-  };
-}
 
 /** A rounded limb segment hanging down from its pivot. */
 function Limb({
@@ -136,7 +119,12 @@ function Sleeve({ shirt, trim }: { shirt: MeshStandardMaterial; trim: MeshStanda
 }
 
 /** What the figure is drawn from, read every frame. */
-export type PlayerView = () => { readonly athlete: Athlete; readonly time: number };
+export type PlayerView = () => {
+  readonly athlete: Athlete;
+  readonly time: number;
+  /** The auto-hit coming, to draw its backswing. */
+  readonly soon?: AutoSoon | null;
+};
 
 export const Player = memo(function Player({
   view,
@@ -146,7 +134,11 @@ export const Player = memo(function Player({
   trim?: string;
 }) {
   const body = useRef<Group>(null);
+  /** Everything but the shadow, lowered by bending the knees. */
+  const figure = useRef<Group>(null);
   const arm = useRef<Group>(null);
+  const elbow = useRef<Group>(null);
+  const drawn = useRef<DrawnArm>(null);
   const free = useRef<Group>(null);
   const freeElbow = useRef<Group>(null);
   const wrist = useRef<Group>(null);
@@ -202,39 +194,21 @@ export const Player = memo(function Player({
         [0.158, -0.02],
         [0.157, 0.07],
       ]),
-      // The racket arm, bowed a little at the elbow; the hand stays at ARM.length.
-      upper: between(new Vector3(0, 0, 0), new Vector3(ARM.length / 2, -ELBOW_DROP, 0)),
-      fore: between(new Vector3(ARM.length / 2, -ELBOW_DROP, 0), new Vector3(ARM.length, 0, 0)),
     };
   }, []);
 
   useFrame(() => {
-    const { athlete: s, time } = view();
-    if (!body.current || !arm.current) return;
+    const { athlete: s, time, soon } = view();
+    if (!body.current || !figure.current || !arm.current) return;
     body.current.position.set(s.motion.position.x, 0, s.motion.position.z);
     const facing = s.end === "service" ? 1 : -1;
     body.current.rotation.y = facing === 1 ? 0 : Math.PI;
-    let angle = -20;
-    let backhand = false;
-    if (s.swing) {
-      angle = armAngle(time - s.swing.start);
-      backhand = s.swing.contact ? s.swing.backhand : (timeSwing(s, s.swing)?.backhand ?? false);
-    }
-    // Facing +z the right is -x. The arm points along its local +x; turn it
-    // so 0° is straight out to the side and positive angles come forwards.
-    arm.current.position.x = backhand ? SHOULDER_WIDTH : -SHOULDER_WIDTH;
-    if (s.swing?.serve) {
-      const style = SERVE_STYLES[s.serveStyle]!;
-      const pivot = new Vector3(-SHOULDER_WIDTH, SHOULDER_Y, 0);
-      const idle = groundstrokeArm(-20, false);
-      const t = time - s.swing.start;
-      const pose = serveArm(t, style.overarm, style.contactHeight, pivot, idle);
-      arm.current.quaternion.copy(pose.arm);
-      wrist.current?.rotation.set(0, 0, pose.wrist);
-    } else {
-      arm.current.quaternion.copy(groundstrokeArm(angle, backhand));
-      wrist.current?.rotation.set(0, 0, ARM.wrist);
-    }
+    const { pose } = (drawn.current = drawArm(drawn.current, s, time, soon));
+    arm.current.position.copy(pose.shoulder);
+    arm.current.quaternion.copy(pose.arm);
+    elbow.current?.rotation.set(0, 0, pose.elbow);
+    wrist.current?.rotation.set(0, 0, pose.wrist);
+    figure.current.position.y = -pose.crouch;
 
     // The feet step along the direction of travel, in the body's own frame.
     const st = stride.current;
@@ -252,16 +226,14 @@ export const Player = memo(function Player({
       const lift = Math.max(0, Math.cos(phase)) * LIFT * run;
       // Feet a little wider than the hips, for a ready stance.
       const side = (i === 0 ? -1 : 1) * 0.04 + dx * step;
-      const leg = legPose(dz * step, side, lift);
+      const leg = legPose(dz * step, side, lift + pose.crouch);
       thighs.current[i]?.rotation.set(-leg.thigh, 0, leg.out, "ZXY");
       knees.current[i]?.rotation.set(leg.knee, 0, 0);
       ankles.current[i]?.rotation.set(leg.thigh - leg.knee, 0, 0);
     }
     if (free.current && freeElbow.current) {
       // Held a little out from the side for balance, swinging against the legs.
-      const out = backhand ? -1 : 1;
-      free.current.position.x = out * SHOULDER_WIDTH;
-      free.current.rotation.set(Math.sin(st.phase) * ARM_SWING * run, 0, out * FREE_ARM_OUT, "ZXY");
+      free.current.rotation.set(Math.sin(st.phase) * ARM_SWING * run, 0, FREE_ARM_OUT, "ZXY");
       freeElbow.current.rotation.set(-0.35 - 0.9 * run, 0, 0);
     }
   });
@@ -272,143 +244,146 @@ export const Player = memo(function Player({
         <planeGeometry args={[0.95, 0.95]} />
         <meshBasicMaterial map={blobShadow()} transparent depthWrite={false} />
       </mesh>
-      {/* Legs, from the hips: thigh, knee, shin and shoe. */}
-      {[-HIP_WIDTH, HIP_WIDTH].map((x, i) => (
-        <group
-          key={x}
-          ref={(gr) => {
-            thighs.current[i] = gr;
-          }}
-          position={[x, HIP, 0]}
-        >
-          <Limb length={THIGH} radius={0.066} material={m.trousers} />
+      <group ref={figure}>
+        {/* Legs, from the hips: thigh, knee, shin and shoe. */}
+        {[-HIP_WIDTH, HIP_WIDTH].map((x, i) => (
           <group
+            key={x}
             ref={(gr) => {
-              knees.current[i] = gr;
+              thighs.current[i] = gr;
             }}
-            position={[0, -THIGH, 0]}
+            position={[x, HIP, 0]}
           >
-            <Limb length={SHIN} radius={0.057} material={m.trousers} />
+            <Limb length={THIGH} radius={0.066} material={m.trousers} />
             <group
               ref={(gr) => {
-                ankles.current[i] = gr;
+                knees.current[i] = gr;
               }}
-              position={[0, -SHIN, 0]}
+              position={[0, -THIGH, 0]}
             >
-              <mesh
-                position={[0, -0.025, 0.05]}
-                rotation={[Math.PI / 2, 0, 0]}
-                scale={[1.1, 1, 0.75]}
-                material={m.shoes}
+              <Limb length={SHIN} radius={0.057} material={m.trousers} />
+              <group
+                ref={(gr) => {
+                  ankles.current[i] = gr;
+                }}
+                position={[0, -SHIN, 0]}
               >
-                <capsuleGeometry args={[0.048, 0.17, 4, 10]} />
-              </mesh>
-              <mesh position={[0, -ANKLE + 0.008, 0.05]} material={m.soles}>
-                <boxGeometry args={[0.1, 0.016, 0.27]} />
-              </mesh>
+                <mesh
+                  position={[0, -0.025, 0.05]}
+                  rotation={[Math.PI / 2, 0, 0]}
+                  scale={[1.1, 1, 0.75]}
+                  material={m.shoes}
+                >
+                  <capsuleGeometry args={[0.048, 0.17, 4, 10]} />
+                </mesh>
+                <mesh position={[0, -ANKLE + 0.008, 0.05]} material={m.soles}>
+                  <boxGeometry args={[0.1, 0.016, 0.27]} />
+                </mesh>
+              </group>
             </group>
           </group>
-        </group>
-      ))}
-      {/* Hips, belt and shirt. */}
-      <mesh geometry={g.pelvis} position={[0, HIP, 0]} scale={[1, 1, 0.68]} material={m.trousers} />
-      <mesh position={[0, HIP + 0.07, 0]} scale={[1, 1, 0.68]} material={m.trim}>
-        <cylinderGeometry args={[0.156, 0.156, 0.045, 20]} />
-      </mesh>
-      <mesh
-        geometry={g.shirt}
-        position={[0, HIP + 0.07, 0]}
-        scale={[1, 1, 0.64]}
-        material={m.shirt}
-      />
-      {/* A band round the chest, so the players can be told apart from a distance. */}
-      <mesh position={[0, HIP + 0.07 + CHEST_BAND, 0]} scale={[1, 1, 0.64]} material={m.trim}>
-        <cylinderGeometry args={[0.184, 0.177, 0.07, 20]} />
-      </mesh>
-      {/* Collar, neck and head, with hair, ears and a nose; the face is towards +z. */}
-      <mesh
-        position={[0, SHOULDER_TOP + 0.1, 0]}
-        rotation={[Math.PI / 2, 0, 0]}
-        scale={[1, 0.8, 1]}
-        material={m.trim}
-      >
-        <torusGeometry args={[0.058, 0.016, 8, 20]} />
-      </mesh>
-      <mesh position={[0, SHOULDER_TOP + 0.14, 0]} material={m.skin}>
-        <cylinderGeometry args={[0.048, 0.052, 0.14, 12]} />
-      </mesh>
-      <group position={[0, HEAD_Y, 0]}>
-        <mesh scale={[0.88, 1.05, 0.98]} material={m.skin}>
-          <sphereGeometry args={[0.1, 20, 16]} />
+        ))}
+        {/* Hips, belt and shirt. */}
+        <mesh
+          geometry={g.pelvis}
+          position={[0, HIP, 0]}
+          scale={[1, 1, 0.68]}
+          material={m.trousers}
+        />
+        <mesh position={[0, HIP + 0.07, 0]} scale={[1, 1, 0.68]} material={m.trim}>
+          <cylinderGeometry args={[0.156, 0.156, 0.045, 20]} />
         </mesh>
         <mesh
-          position={[0, 0.012, -0.008]}
-          rotation={[-0.55, 0, 0]}
-          scale={[0.93, 1.05, 1]}
-          material={m.hair}
+          geometry={g.shirt}
+          position={[0, HIP + 0.07, 0]}
+          scale={[1, 1, 0.64]}
+          material={m.shirt}
+        />
+        {/* A band round the chest, so the players can be told apart from a distance. */}
+        <mesh position={[0, HIP + 0.07 + CHEST_BAND, 0]} scale={[1, 1, 0.64]} material={m.trim}>
+          <cylinderGeometry args={[0.184, 0.177, 0.07, 20]} />
+        </mesh>
+        {/* Collar, neck and head, with hair, ears and a nose; the face is towards +z. */}
+        <mesh
+          position={[0, SHOULDER_TOP + 0.1, 0]}
+          rotation={[Math.PI / 2, 0, 0]}
+          scale={[1, 0.8, 1]}
+          material={m.trim}
         >
-          <sphereGeometry args={[0.106, 20, 12, 0, Math.PI * 2, 0, Math.PI * 0.55]} />
+          <torusGeometry args={[0.058, 0.016, 8, 20]} />
         </mesh>
-        {[-1, 1].map((side) => (
-          <mesh
-            key={side}
-            position={[side * 0.087, -0.005, -0.005]}
-            scale={[0.5, 1, 0.75]}
-            material={m.skin}
-          >
-            <sphereGeometry args={[0.025, 10, 8]} />
+        <mesh position={[0, SHOULDER_TOP + 0.14, 0]} material={m.skin}>
+          <cylinderGeometry args={[0.048, 0.052, 0.14, 12]} />
+        </mesh>
+        <group position={[0, HEAD_Y, 0]}>
+          <mesh scale={[0.88, 1.05, 0.98]} material={m.skin}>
+            <sphereGeometry args={[0.1, 20, 16]} />
           </mesh>
-        ))}
-        <mesh position={[0, -0.012, 0.096]} scale={[0.8, 1.2, 1]} material={m.skin}>
-          <sphereGeometry args={[0.018, 10, 8]} />
-        </mesh>
-      </group>
-      {/* The free arm, hanging from the other shoulder. */}
-      <group ref={free} position={[SHOULDER_WIDTH, SHOULDER_Y, 0]}>
-        <mesh position={[0, -0.01, 0]} material={m.shirt}>
-          <sphereGeometry args={[0.058, 14, 10]} />
-        </mesh>
-        <Sleeve shirt={m.shirt} trim={m.trim} />
-        <Limb length={UPPER_ARM} radius={0.042} material={m.skin} />
-        <group ref={freeElbow} position={[0, -UPPER_ARM, 0]}>
-          <Limb length={FOREARM} radius={0.035} material={m.skin} />
-          <mesh position={[0, -FOREARM - 0.04, 0]} scale={[0.8, 1.2, 1]} material={m.skin}>
-            <sphereGeometry args={[0.04, 12, 10]} />
+          <mesh
+            position={[0, 0.012, -0.008]}
+            rotation={[-0.55, 0, 0]}
+            scale={[0.93, 1.05, 1]}
+            material={m.hair}
+          >
+            <sphereGeometry args={[0.106, 20, 12, 0, Math.PI * 2, 0, Math.PI * 0.55]} />
+          </mesh>
+          {[-1, 1].map((side) => (
+            <mesh
+              key={side}
+              position={[side * 0.087, -0.005, -0.005]}
+              scale={[0.5, 1, 0.75]}
+              material={m.skin}
+            >
+              <sphereGeometry args={[0.025, 10, 8]} />
+            </mesh>
+          ))}
+          <mesh position={[0, -0.012, 0.096]} scale={[0.8, 1.2, 1]} material={m.skin}>
+            <sphereGeometry args={[0.018, 10, 8]} />
           </mesh>
         </group>
-      </group>
-      {/* Racket arm: the shoulder pivot; the arm points along +x before rotating. */}
-      <group ref={arm} position={[-SHOULDER_WIDTH, SHOULDER_Y, 0]}>
-        <mesh position={[0, -0.01, 0]} material={m.shirt}>
-          <sphereGeometry args={[0.058, 14, 10]} />
-        </mesh>
-        <group rotation={[0, 0, ARM.tilt]}>
-          <group quaternion={g.upper.quaternion}>
-            <group rotation={[0, 0, Math.PI]}>
-              <Sleeve shirt={m.shirt} trim={m.trim} />
-            </group>
+        {/* The free arm, hanging from the other shoulder. */}
+        <group ref={free} position={[SHOULDER_WIDTH, SHOULDER_Y, 0]}>
+          <mesh position={[0, -0.01, 0]} material={m.shirt}>
+            <sphereGeometry args={[0.058, 14, 10]} />
+          </mesh>
+          <Sleeve shirt={m.shirt} trim={m.trim} />
+          <Limb length={UPPER_ARM} radius={0.042} material={m.skin} />
+          <group ref={freeElbow} position={[0, -UPPER_ARM, 0]}>
+            <Limb length={FOREARM} radius={0.035} material={m.skin} />
+            <mesh position={[0, -FOREARM - 0.04, 0]} scale={[0.8, 1.2, 1]} material={m.skin}>
+              <sphereGeometry args={[0.04, 12, 10]} />
+            </mesh>
           </group>
-          <mesh position={g.upper.position} quaternion={g.upper.quaternion} material={m.skin}>
-            <capsuleGeometry args={[0.042, g.upper.length, 4, 10]} />
+        </group>
+        {/* Racket arm: shoulder, elbow and wrist, each part along +x from its joint. */}
+        <group ref={arm} position={REST.shoulder}>
+          <mesh position={[0, -0.01, 0]} material={m.shirt}>
+            <sphereGeometry args={[0.058, 14, 10]} />
           </mesh>
-          <mesh position={g.fore.position} quaternion={g.fore.quaternion} material={m.skin}>
-            <capsuleGeometry args={[0.035, g.fore.length, 4, 10]} />
-          </mesh>
-          {/* The racket, from the hand outwards. */}
-          <group ref={wrist} position={[ARM.length, 0, 0]} rotation={[0, 0, ARM.wrist]}>
-            <mesh position={[0.02, 0, 0]} scale={[1.2, 0.9, 1]} material={m.skin}>
-              <sphereGeometry args={[0.042, 12, 10]} />
-            </mesh>
-            <mesh
-              position={[HANDLE_LENGTH / 2, 0, 0]}
-              rotation={[0, 0, Math.PI / 2]}
-              material={m.grip}
-            >
-              <cylinderGeometry args={[0.013, 0.017, HANDLE_LENGTH, 8]} />
-            </mesh>
-            <group position={[HANDLE_LENGTH, 0, 0]} rotation={[0, 0, -Math.PI / 2]}>
-              <mesh geometry={g.frame} material={m.frame} />
-              <mesh geometry={g.strings} material={m.strings} />
+          <group rotation={[0, 0, Math.PI / 2]}>
+            <Sleeve shirt={m.shirt} trim={m.trim} />
+            <Limb length={UPPER_ARM} radius={0.042} material={m.skin} />
+          </group>
+          <group ref={elbow} position={[UPPER_ARM, 0, 0]}>
+            <group rotation={[0, 0, Math.PI / 2]}>
+              <Limb length={FOREARM} radius={0.035} material={m.skin} />
+            </group>
+            {/* The racket, from the hand outwards. */}
+            <group ref={wrist} position={[FOREARM, 0, 0]}>
+              <mesh position={[0.02, 0, 0]} scale={[1.2, 0.9, 1]} material={m.skin}>
+                <sphereGeometry args={[0.042, 12, 10]} />
+              </mesh>
+              <mesh
+                position={[HANDLE_LENGTH / 2, 0, 0]}
+                rotation={[0, 0, Math.PI / 2]}
+                material={m.grip}
+              >
+                <cylinderGeometry args={[0.013, 0.017, HANDLE_LENGTH, 8]} />
+              </mesh>
+              <group position={[HANDLE_LENGTH, 0, 0]} rotation={[0, 0, -Math.PI / 2]}>
+                <mesh geometry={g.frame} material={m.frame} />
+                <mesh geometry={g.strings} material={m.strings} />
+              </group>
             </group>
           </group>
         </group>

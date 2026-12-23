@@ -40,6 +40,7 @@ import {
 import { BallMesh } from "./Ball.tsx";
 import { useAnnouncer, type Announcer } from "./announce.ts";
 import { choiceOf as choice, createStore, type Store } from "./playState.ts";
+import { createSoon } from "./soon.ts";
 import { useStepLoop } from "./useStepLoop.ts";
 import { world } from "./world.ts";
 
@@ -149,12 +150,17 @@ function sceneViews(
   explain: ExplainStore,
   blend: Blend<PracticeState>,
 ): PlayViews {
+  const soon = createSoon(world);
   const drawn = () => blendAthlete(blend.prev(), store.get(), blend.t());
   return {
     serving: () => store.get().serve !== null,
     player: () => {
       const s = store.get();
-      return { athlete: drawn(), time: blendTime(blend.prev().sim.time, s.sim.time, blend.t()) };
+      return {
+        athlete: drawn(),
+        time: blendTime(blend.prev().sim.time, s.sim.time, blend.t()),
+        soon: settings.get().autoHit ? soon(s, s.sim, s.rally) : null,
+      };
     },
     assist: () => store.get(),
     camera: () => {

@@ -49,6 +49,7 @@ import {
   type Chases,
   type Store as StateStore,
 } from "./playState.ts";
+import { createSoon } from "./soon.ts";
 import { useStepLoop } from "./useStepLoop.ts";
 import { world } from "./world.ts";
 
@@ -205,10 +206,20 @@ function sceneViews(
   blend: Blend<LessonState>,
 ): PlayViews & { opponent: PlayerView } {
   const time = () => blendTime(simOf(blend.prev()).time, simOf(store.get()).time, blend.t());
+  const soon = createSoon(world);
   const me = () => blendAthlete(learner(blend.prev()), learner(store.get()), blend.t());
   return {
     serving: () => learner(store.get()).serve !== null,
-    player: () => ({ athlete: me(), time: time() }),
+    player: () => {
+      const st = store.get();
+      const { game } = st;
+      const rest = game.kind === "match" ? game.play.rally : game.practice.rally;
+      return {
+        athlete: me(),
+        time: time(),
+        soon: settings.get().autoHit ? soon(learner(st), simOf(st), rest) : null,
+      };
+    },
     opponent: () => {
       const them = opponentOf(store.get());
       return them
