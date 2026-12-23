@@ -11,6 +11,7 @@ import { createWorld, initialState, predict } from "../sim/world.ts";
 import {
   aimAt,
   boastSpots,
+  dedansTarget,
   heightAt,
   planShot,
   shotTarget,
@@ -144,9 +145,14 @@ describe("shots over the net and under the ceiling", () => {
   }
 
   /** The stroke straight at the target, whatever is in the way. */
-  function straight(type: Exclude<ShotType, "boast">, ball: BallState, end: Side): Swing {
+  function straight(
+    type: Exclude<ShotType, "boast">,
+    ball: BallState,
+    end: Side,
+    aim = IDLE.move,
+  ): Swing {
     const style = SHOT_STYLES[type];
-    const target = shotTarget(world, type, end, IDLE.move);
+    const target = shotTarget(world, type, end, aim);
     const fixed =
       style.elevation === undefined
         ? { speed: style.speed! }
@@ -165,8 +171,8 @@ describe("shots over the net and under the ceiling", () => {
     expect(length(sub(a.velocity, b.velocity))).toBe(0);
   }
 
-  const plan = (type: ShotType, ball: BallState, end: Side, timing = perfect) =>
-    planShot(world, "a", type, ball, end, IDLE.move, timing).racket;
+  const plan = (type: ShotType, ball: BallState, end: Side, timing = perfect, aim = IDLE.move) =>
+    planShot(world, "a", type, ball, end, aim, timing).racket;
 
   const ENDS = ["service", "hazard"] as const;
 
@@ -192,6 +198,88 @@ describe("shots over the net and under the ceiling", () => {
     for (const ball of balls(end)) same(plan("drive", ball, end), straight("drive", ball, end));
     const low = balls(end).filter((b) => b.position.y <= 0.5 && Math.abs(b.position.z) <= 4);
     for (const ball of low) expect(flies(ball, plan("drive", ball, end))).toBe("net");
+  });
+
+  describe("a drive aimed deep from the hazard end", () => {
+    const DEEP = { x: 0, y: 1 };
+    /** Whether it goes into the Dedans, struck `error` seconds early. */
+    const goesIn = (ball: BallState, error = 0, aim = DEEP) => {
+      const timing = grade(error, false);
+      const racket = plan("drive", ball, "hazard", timing, aim);
+      const struck = racketImpact(p, ball, racket);
+      return predict(world, initialState(struck), 3).state.captured === "dedans";
+    };
+    const comfortable = balls("hazard").filter(
+      (b) => b.position.y >= 0.8 && b.position.y <= 1.5 && Math.abs(b.position.z) >= 6,
+    );
+
+    it("goes into the Dedans, well timed and at a comfortable height", () => {
+      expect(comfortable.length).toBeGreaterThan(50);
+      for (const aim of [DEEP, { x: 0.7, y: 0.7 }, { x: -0.7, y: 0.7 }])
+        for (const ball of comfortable) {
+          const { x, y, z } = ball.position;
+          const what = `aim ${String(aim.x)} from ${String(x)}, ${String(y)}, ${String(z)}`;
+          expect(`${what}: ${String(goesIn(ball, 0, aim))}`).toBe(`${what}: true`);
+        }
+    });
+
+    it("stays hard and low", () => {
+      for (const ball of comfortable) {
+        const struck = racketImpact(p, ball, plan("drive", ball, "hazard", perfect, DEEP));
+        expect(length(struck.velocity)).toBeCloseTo(SHOT_STYLES.drive.speed!, 0);
+        const { path } = predict(world, initialState(struck), 0.8);
+        // A lob from the same places goes far higher.
+        const top = Math.max(...path.map((at) => at.y));
+        expect(top).toBeLessThan(4.5);
+        const lob = racketImpact(p, ball, plan("lob", ball, "hazard", perfect, DEEP));
+        const high = predict(world, initialState(lob), 1.5).path.map((at) => at.y);
+        expect(Math.max(...high)).toBeGreaterThan(1.5 * top);
+      }
+    });
+
+    it("misses when it's mistimed", () => {
+      const far = comfortable.filter((b) => b.position.z >= 8);
+      for (const error of [0.08, -0.08, 0.13, -0.13])
+        for (const ball of far) expect(goesIn(ball, error)).toBe(false);
+    });
+
+    it("still hits the net wherever it would have before", () => {
+      const netted = balls("hazard").filter(
+        (b) => flies(b, straight("drive", b, "hazard", DEEP)) === "net",
+      );
+      expect(netted.length).toBeGreaterThan(20);
+      for (const ball of netted)
+        expect(flies(ball, plan("drive", ball, "hazard", perfect, DEEP))).toBe("net");
+    });
+
+    it("leaves drives with any other aim, and from the service end, as they were", () => {
+      expect(dedansTarget(world, "hazard", { x: 0, y: 0.49 })).toBeNull();
+      expect(dedansTarget(world, "service", DEEP)).toBeNull();
+      for (const y of [0.49, 0.2, 0, -0.5, -1])
+        for (const x of [0, 0.7])
+          for (const ball of balls("hazard"))
+            same(
+              plan("drive", ball, "hazard", perfect, { x, y }),
+              straight("drive", ball, "hazard", { x, y }),
+            );
+      for (const ball of balls("service"))
+        same(
+          plan("drive", ball, "service", perfect, DEEP),
+          straight("drive", ball, "service", DEEP),
+        );
+    });
+
+    it("is aimed low in the opening and inside its sides", () => {
+      const { u0, u1, y0, y1 } = court.openings.find((o) => o.id === "dedans")!.rect;
+      for (const x of [-0.85, 0, 0.85]) {
+        const at = dedansTarget(world, "hazard", { x, y: 0.5 })!;
+        expect(at.z).toBe(-hl);
+        expect(at.x).toBeGreaterThan(u0 + p.radius);
+        expect(at.x).toBeLessThan(u1 - p.radius);
+        expect(at.y).toBeGreaterThan(y0 + p.radius);
+        expect(at.y).toBeLessThan((y0 + y1) / 2);
+      }
+    });
   });
 
   it("still lets a badly timed cut go into the net", () => {

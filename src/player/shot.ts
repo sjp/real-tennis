@@ -198,6 +198,30 @@ export function shotTarget(
   );
 }
 
+/** How deep a drive has to be aimed (move input) to go for the Dedans. ⚠ verify */
+const AIM_DEDANS = 0.5;
+/**
+ * How far above the Dedans's sill such a drive crosses the back wall, and how
+ * far inside its sides it's kept (m). It's low in the opening, so one that
+ * loses pace falls short. ⚠ verify
+ */
+const OVER_SILL = 0.25;
+const DEDANS_INSET = 0.3;
+
+/** Where a drive aimed deep from the hazard end goes into the Dedans, if there is one. */
+export function dedansTarget(world: World, end: Side, aim: InputState["move"]): Vec3 | null {
+  if (end !== "hazard" || aim.y < AIM_DEDANS) return null;
+  const opening = world.court.openings.find((o) => o.id === "dedans");
+  if (!opening) return null;
+  const { u0, u1, y0 } = opening.rect;
+  const { x } = shotTarget(world, "drive", end, aim);
+  return vec(
+    Math.min(u1 - DEDANS_INSET, Math.max(u0 + DEDANS_INSET, x)),
+    y0 + OVER_SILL,
+    (forwardZ(end) * world.court.floor.length) / 2,
+  );
+}
+
 /** How far towards the net each next try at a boast moves, and where the last can be (m). */
 const BOAST_FORWARD = 0.5;
 const BOAST_LAST = 0.5;
@@ -321,7 +345,7 @@ function boastOff(
 }
 
 export interface ShotPlan {
-  /** Where it's aimed: on the floor, or for a boast, on the wall. */
+  /** Where it's aimed: on the floor, for a boast on the wall, or in the Dedans. */
   readonly target: Vec3;
   /** The racket, with the strike's quality applied. */
   readonly racket: Racket;
@@ -370,9 +394,10 @@ function blocked(
 /**
  * Plans the racket for a shot at `ball`. A cut or lob that would fly into the
  * net or the ceiling is lifted or flattened until it clears. A drive isn't:
- * driving a low ball close to the net is a mistake. The aimed velocity is
- * turned off line by the timing's pull; a mishit then loses pace in
- * `racketImpact`.
+ * driving a low ball close to the net is a mistake. One aimed deep from the
+ * hazard end goes for the Dedans instead of the floor (252), but only from
+ * where it would have cleared the net anyway. The aimed velocity is turned off
+ * line by the timing's pull; a mishit then loses pace in `racketImpact`.
  */
 export function planShot(
   world: World,
@@ -414,22 +439,30 @@ export function planShot(
     }
     return { target, racket: { ...swing!, player, timing: timing.quality } };
   }
-  const target = shotTarget(world, type, end, aim);
+  let target = shotTarget(world, type, end, aim);
   const fixed =
     style.elevation !== undefined ? { elevation: style.elevation * DEG } : { speed: style.speed! };
   // The spin depends on the swing and the swing on the spin, so go round again.
   let aimed = ZERO;
-  for (let i = 0; i < 2; i++) {
-    aimed = aimAt(p, ball.position, target, spin, fixed);
-    swingAt(aimed);
+  const settle = () => {
+    for (let i = 0; i < 2; i++) {
+      aimed = aimAt(p, ball.position, target, spin, fixed);
+      swingAt(aimed);
+    }
+  };
+  settle();
+  // Judged on the line aimed for, so bad timing can still spoil the shot.
+  const flown = (): BallState => ({
+    position: ball.position,
+    velocity: aimed,
+    spin: turnLeft(spin, -timing.pull),
+  });
+  const dedans = type === "drive" ? dedansTarget(world, end, aim) : null;
+  if (dedans && !blocked(world, flown(), TOUCHING, TOUCHING)) {
+    target = dedans;
+    settle();
   }
   if (type === "cut" || type === "lob") {
-    // Judged on the line aimed for, so bad timing can still spoil the shot.
-    const flown = (): BallState => ({
-      position: ball.position,
-      velocity: aimed,
-      spin: turnLeft(spin, -timing.pull),
-    });
     let block = blocked(world, flown(), TOUCHING, TOUCHING);
     let elevation = Math.asin(aimed.y / length(aimed));
     if (block === "net") {
