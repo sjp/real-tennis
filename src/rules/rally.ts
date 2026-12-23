@@ -176,7 +176,8 @@ class Rally {
     return this.next({
       striker: player,
       service: false,
-      crossed: false,
+      // Struck from the far side, it's already over the net. The Laws don't say so directly (247).
+      crossed: sideOf(z) !== end,
       cameBack: false,
       drop: null,
     });

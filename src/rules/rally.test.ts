@@ -435,6 +435,58 @@ describe("losing the rest (Law 11.2)", () => {
     ).toBeNull();
   });
 
+  describe("a ball followed over the net and struck there counts as over (247)", () => {
+    // It drops on the receiver's side, bounces back, and the receiver strikes it past the net.
+    const followed = [
+      ...returned,
+      cross("hazard"),
+      hit(S, -3),
+      cross("service"),
+      bounce(0, 1),
+      cross("hazard"),
+      hit(R, -0.3),
+    ];
+
+    it("so play carries on when it drops, and its Fall lays a chase", () => {
+      expect(outcome([...followed, bounce(0, -9)])).toBeNull();
+      expect(outcome([...followed, bounce(0, -9), hit(S, -10)])).toBeNull();
+      expect(outcome([...followed, bounce(0, -9), bounce(0, -12)])).toMatchObject({
+        kind: "chase",
+        call: { mark: { side: "service" } },
+      });
+    });
+
+    it("so it can win in an opening", () => {
+      expect(outcome([...followed, opening("dedans")])).toMatchObject({
+        winner: R,
+        reason: "dedans",
+      });
+    });
+
+    it("but still loses if it comes back and drops on the striker's side", () => {
+      expect(outcome([...followed, cross("service"), bounce(0, 2)])).toMatchObject({
+        winner: S,
+        reason: "cameBack",
+      });
+    });
+
+    it("from the hazard side too", () => {
+      const server = [
+        ...returned,
+        cross("hazard"),
+        bounce(0, -1),
+        cross("service"),
+        hit(S, 0.3),
+        hazardCourt(3),
+      ];
+      expect(outcome(server)).toBeNull();
+      expect(outcome([...server, hazardCourt(2)])).toMatchObject({
+        kind: "chase",
+        call: { mark: { side: "hazard" } },
+      });
+    });
+  });
+
   it("(h) touching the net", () => {
     expect(outcome([...returned, { type: "netTouched", player: R }])).toMatchObject({
       winner: S,
