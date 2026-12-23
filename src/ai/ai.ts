@@ -297,7 +297,7 @@ const CLEAN = grade(0, false);
  * Steps of a struck ball's flight forecast in one step of play. A stroke is at
  * least SWING_TIME away when it's planned, 60 steps, and each forecast takes
  * at most three: one to plan the shot and two to fly it. So there's time for
- * 19, and `strokesToTry` never gives more than 11.
+ * 19, and `strokesToTry` never gives more than 12.
  */
 const FORECAST_SLICE = FORECAST_STEPS / 2;
 
@@ -424,14 +424,19 @@ const BEAT_CHASE: Readonly<Record<Side, readonly number[]>> = {
 
 /**
  * Aims along the court for a drive from each end, the harder to return first,
- * and what its forecast must be worth: from the hazard end a short chase near
- * the Dedans wall, and from the service end a ball that wins if it's left. A
- * drive hardly ever gets up into the Dedans. A low one near the net goes into it,
- * and so is never worth playing. ⚠ verify
+ * and what its forecast must be worth: from the hazard end the Dedans (252), or
+ * else a short chase near its wall, and from the service end a ball that wins
+ * if it's left. A low one near the net goes into it, and so is never worth
+ * playing. ⚠ verify
  */
-const DRIVES: Readonly<Record<Side, { readonly ys: readonly number[]; readonly worth: number }>> = {
-  hazard: { ys: [-0.2, 0.2], worth: 0.6 },
-  service: { ys: [0, 0.4], worth: 1 },
+const DRIVES: Readonly<
+  Record<Side, readonly { readonly ys: readonly number[]; readonly worth: number }[]>
+> = {
+  hazard: [
+    { ys: [1], worth: 1 },
+    { ys: [-0.2, 0.2], worth: 0.6 },
+  ],
+  service: [{ ys: [0, 0.4], worth: 1 }],
 };
 
 /**
@@ -458,8 +463,9 @@ function strokesToTry(
   const attacking = chase !== null && chase.mark.side !== me.end;
   // A change from the cut, when the ball suits it.
   if (random() < preset.drive) {
-    const { ys, worth } = DRIVES[me.end];
-    options.push({ strokes: strokesOf("drive", [(random() - 0.5) * 1.2], ys), worth });
+    const x = (random() - 0.5) * 1.2;
+    for (const { ys, worth } of DRIVES[me.end])
+      options.push({ strokes: strokesOf("drive", [x], ys), worth });
   }
   if (Math.abs(ball.z) < BOAST_RANGE && random() < preset.boast)
     options.push({ strokes: strokesOf("boast", [0], [0.8]), worth: BOAST_WORTH });

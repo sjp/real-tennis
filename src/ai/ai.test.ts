@@ -222,6 +222,13 @@ describe("choosing a stroke", () => {
     expect(state.rally.outcome).toMatchObject({ kind: "point", winner: "b", reason: "dedans" });
   });
 
+  it("drives into the Dedans when the forecast says it would go in", () => {
+    const { hits, state } = play(struck, "b", { ...exact(0), drive: 1 }, 1);
+    expect(hits).toEqual(["b"]);
+    expect(athleteOf(state, "b").shot).toBe("drive");
+    expect(state.rally.outcome).toMatchObject({ kind: "point", winner: "b", reason: "dedans" });
+  });
+
   it("plays safe without the ambition", () => {
     const { hits, state } = play(struck, "b", exact(0), 1);
     expect(hits).toEqual(["b"]);
@@ -501,7 +508,7 @@ describe("weighing up strokes", () => {
     watch(
       presets,
       seed,
-      60,
+      120,
       (_, __, memory) => {
         most = Math.max(most, looks);
         looks = 0;
