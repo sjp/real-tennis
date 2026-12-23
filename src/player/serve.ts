@@ -4,7 +4,7 @@ import type { BallState } from "../sim/ball.ts";
 import type { Racket } from "../sim/racket.ts";
 import { vec, ZERO, type Vec3 } from "../sim/vec.ts";
 import type { World } from "../sim/world.ts";
-import { forwardZ, type PlayerParams } from "./movement.ts";
+import { forwardZ, type Motion, type PlayerParams } from "./movement.ts";
 import { launch, swingFor, turnLeft } from "./shot.ts";
 import type { Timing } from "./timing.ts";
 
@@ -167,11 +167,26 @@ export function overServiceLine(
   return at.z + params.radius / 2 >= secondGalleryLineZ(court) - court.lineWidth / 2;
 }
 
+/** How far the striking hand is out to the server's right. */
+const HAND_SIDE = 0.6;
+/** The room left between the hand and the Main Wall. */
+const TOSS_CLEARANCE = 0.1;
+
 /** The striking hand, beside the right hip and a little ahead. */
 export function handPosition(at: FloorPoint, end: Side, height: number): Vec3 {
   const f = forwardZ(end);
   // Facing +z, the right is -x.
-  return vec(at.x - f * 0.6, height, at.z + f * 0.3);
+  return vec(at.x - f * HAND_SIDE, height, at.z + f * 0.3);
+}
+
+/**
+ * Keeps a server with the ball in hand far enough from the Main Wall, on
+ * their right, to toss it inside the court (240).
+ */
+export function clearOfMainWall(court: CourtDefinition, m: Motion): Motion {
+  const x = -court.floor.width / 2 + HAND_SIDE + TOSS_CLEARANCE;
+  if (m.position.x >= x) return m;
+  return { position: { ...m.position, x }, velocity: { ...m.velocity, x: 0 } };
 }
 
 const TOSS_RELEASE = 1.5;

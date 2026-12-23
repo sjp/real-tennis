@@ -75,6 +75,19 @@ describe("a match", () => {
     return { state: s, events, calls };
   }
 
+  it("tosses inside the court from beside the Main Wall (240)", () => {
+    let s = start;
+    const right: InputState = { ...IDLE, move: { x: 1, y: 0 } };
+    for (let i = 0; i < Math.round(4 / STEP); i++)
+      s = playStep(world, s, { a: right, b: IDLE }).state;
+    expect(athleteOf(s, "a").motion.position.x).toBeLessThan(-4);
+    const wall = -court.floor.width / 2 + world.ball.radius;
+    expect(s.sim.ball.position.x).toBeGreaterThan(wall);
+    const { events, calls } = untilTossEnds(s, (t) => ({ ...right, swing: t === 0 }));
+    expect(events).toEqual(["floorBounce"]);
+    expect(calls).toEqual(["faultMissed"]);
+  });
+
   it("always ends a toss the server runs about under, even into the ball (240)", () => {
     let touched = 0;
     for (let style = 1; style <= SERVE_STYLES.length; style++)

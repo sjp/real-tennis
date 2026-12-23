@@ -1,7 +1,14 @@
 import type { Side } from "../court/types.ts";
 import { SHOT_TYPES, type InputState, type ShotType } from "../input/input.ts";
 import { forwardZ, move, standardPlayer, type Motion } from "../player/movement.ts";
-import { handPosition, overServiceLine, planServe, SERVE_STYLES, toss } from "../player/serve.ts";
+import {
+  clearOfMainWall,
+  handPosition,
+  overServiceLine,
+  planServe,
+  SERVE_STYLES,
+  toss,
+} from "../player/serve.ts";
 import { planShot } from "../player/shot.ts";
 import { GOOD, grade, PERFECT, POOR, SWING_TIME, type Timing } from "../player/timing.ts";
 import { rally as judge, type RallyInput, type RallyState } from "../rules/rally.ts";
@@ -263,6 +270,7 @@ export function act(
   }
 
   a = { ...a, motion: move(world.court, params, a.motion, input, a.end, STEP) };
+  if (a.serve === "ready") a = { ...a, motion: clearOfMainWall(world.court, a.motion) };
 
   const swing = a.swing;
   if (swing && !swing.contact && sim.time >= swing.start + SWING_TIME) {
