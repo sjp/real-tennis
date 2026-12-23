@@ -1,6 +1,8 @@
 import { describe, expect, it } from "vitest";
 import { standardCourt as court } from "../court/standard.ts";
+import type { Side } from "../court/types.ts";
 import { IDLE, type InputState } from "../input/input.ts";
+import { clampToEnd, standardPlayer } from "../player/movement.ts";
 import { secondGalleryLineZ } from "../player/serve.ts";
 import { startRally } from "../rules/rally.ts";
 import { SWING_TIME } from "../player/timing.ts";
@@ -214,6 +216,64 @@ describe("auto-hit (130, 131)", () => {
 });
 
 describe("practice", () => {
+  describe("drop feeds from anywhere (243)", () => {
+    const { netClearance, radius } = standardPlayer;
+    const at = (end: Side, x: number, z: number): PracticeState => ({
+      ...initialPractice(world),
+      end,
+      motion: {
+        position: clampToEnd(court, standardPlayer, end, { x, z }),
+        velocity: { x: 0, z: 0 },
+      },
+    });
+    const hw = court.floor.width / 2;
+
+    it.each(["service", "hazard"] as const)(
+      "start in court and bounce first at the %s end",
+      (end) => {
+        const side = end === "service" ? -1 : 1;
+        const r = world.ball.radius;
+        const inner = -hw + court.tambour.projection;
+        const bad: string[] = [];
+        for (let i = 0; i <= 16; i++) {
+          for (let j = 0; j <= 24; j++) {
+            const x = -hw + radius + (i / 16) * (2 * (hw - radius));
+            const depth = netClearance + (j / 24) * (hl - radius - netClearance);
+            const s = feedDrop(court, at(end, x, side * depth));
+            const b = s.sim.ball.position;
+            const beside = b.z > hl - court.tambour.edge - 1;
+            const inCourt =
+              b.x > (beside ? inner : -hw) + r &&
+              b.x < hw - r &&
+              b.z * side > r &&
+              b.z * side < hl - r;
+            const first = run(s, 1).events[0];
+            const bounced = first?.type === "floorBounce" && first.position.z * side > 0;
+            if (!inCourt || !bounced) bad.push(`${x.toFixed(2)}, ${(side * depth).toFixed(2)}`);
+          }
+        }
+        expect(bad).toEqual([]);
+      },
+    );
+
+    it("come to the backhand only where there's no room on the right", () => {
+      const right = (s: PracticeState) =>
+        (feedDrop(court, s).sim.ball.position.x - s.motion.position.x) * rightX(s.end);
+      expect(right(at("service", 0, -7))).toBeCloseTo(0.7);
+      expect(right(at("service", 4.5, -7))).toBeCloseTo(0.7);
+      expect(right(at("service", -4.5, -7))).toBeCloseTo(-0.7);
+      expect(right(at("hazard", 4.5, 7))).toBeCloseTo(-0.7);
+      // Beside the Tambour, which is on the left.
+      expect(right(at("hazard", -4.5, hl - 2))).toBeCloseTo(0.7);
+    });
+
+    it("can be hit perfectly by the net, at the usual time", () => {
+      const near = feedDrop(court, at("service", 0, -netClearance));
+      expect(bestMoment(near)).toBeCloseTo(bestMoment(fed), 1);
+      expect(swingAt(near, 0).notices[0]).toMatchObject({ timing: { grade: "perfect" } });
+    });
+  });
+
   it("calls the player's shot off a feed", () => {
     // A perfect cut to the far end, unreturned by the machine.
     const { state, calls } = swingAt(fed, 0);

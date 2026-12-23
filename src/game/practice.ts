@@ -14,9 +14,8 @@ import {
   act,
   afterStep,
   held,
+  idealOffset,
   playerCapsule,
-  rightX,
-  SIDE_REACH,
   type Athlete,
   type Notice,
 } from "./player.ts";
@@ -108,23 +107,42 @@ export function practiceStep(
   return { state: { ...s, rally: judging }, events, notices, calls };
 }
 
+/** How far ahead of the player a drop feed starts, and how fast it comes back. */
+const DROP_AHEAD = 1.6;
+const DROP_SPEED = 1.4;
+/** Drop feeds start at least this far from the walls, the net and the Tambour. */
+const DROP_CLEARANCE = 0.2;
+
 /**
  * Lobs a ball up just ahead of the player, coming back towards them, so it
- * bounces and rises through the forehand's hitting zone.
+ * bounces and rises through the forehand's hitting zone, or the backhand's if
+ * there's no room on the right.
  */
 export function feedDrop(court: CourtDefinition, state: PracticeState): PracticeState {
-  const f = forwardZ(state.end);
-  const { x, z } = state.motion.position;
+  const { motion, end } = state;
+  const f = forwardZ(end);
+  const room = { ...params, radius: DROP_CLEARANCE, netClearance: DROP_CLEARANCE };
+  const start = (backhand: boolean) => {
+    const x = motion.position.x + idealOffset(end, backhand).x;
+    const inside = clampToEnd(court, room, end, { x, z: motion.position.z + f * DROP_AHEAD });
+    return { ...inside, fits: inside.x === x };
+  };
+  const forehand = start(false);
+  const { x, z } = forehand.fits ? forehand : start(true);
+  // Started nearer, by the net, it comes back slower, to reach the hitting zone at the same time.
+  const contact = idealOffset(end, false).z * f;
+  const ahead = (z - motion.position.z) * f;
+  const speed = (DROP_SPEED * (ahead - contact)) / (DROP_AHEAD - contact);
   const ball: BallState = {
-    position: vec(x + rightX(state.end) * SIDE_REACH, 1.3, z + f * 1.6),
-    velocity: vec(0, 1, -f * 1.4),
+    position: vec(x, 1.3, z),
+    velocity: vec(0, 1, -f * speed),
     spin: ZERO,
   };
   // Judged as if the machine had sent it over the net.
-  const fed = practiceRally(court, state.end, MACHINE_ID);
+  const fed = practiceRally(court, end, MACHINE_ID);
   const over = rally(fed, {
     type: "netCrossed",
-    from: state.end === "service" ? "hazard" : "service",
+    from: end === "service" ? "hazard" : "service",
     time: state.sim.time,
     position: ball.position,
     surface: "net",
