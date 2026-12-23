@@ -34,10 +34,14 @@ describe("AI against AI", () => {
     "plays a set to the end without a rule-breaking blunder",
     () => {
       const presets = { a: AI_PRESETS.medium, b: AI_PRESETS.easy };
-      const { state, rests } = playAi(world, config, presets, 1, LIMIT);
+      const { state, rests, shots } = playAi(world, config, presets, 1, LIMIT);
       expect(state.phase).toBe("over");
       expect(state.match.winner).not.toBeNull();
       expect(rests.map(reason).filter((r) => BLUNDERS.includes(r))).toEqual([]);
+      // Medium varies its shots a little (250).
+      expect(shots.a!.drive).toBeGreaterThan(0);
+      expect(shots.a!.boast).toBeGreaterThan(0);
+      expect(shots.a!.cut).toBeGreaterThan(5 * (shots.a!.drive + shots.a!.lob + shots.a!.boast));
     },
     SLOW,
   );

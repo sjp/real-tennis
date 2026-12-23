@@ -2,7 +2,7 @@ import { beforeAll, describe, expect, it } from "vitest";
 import { standardCourt as court } from "../court/standard.ts";
 import type { MatchConfig } from "../rules/match.ts";
 import { createWorld } from "../sim/world.ts";
-import { playAi, type Rest } from "./headless.ts";
+import { playAi, type Rest, type ShotCounts } from "./headless.ts";
 import { AI_PRESETS } from "./presets.ts";
 
 const world = createWorld(court);
@@ -35,6 +35,21 @@ describe("Hard against Easy", () => {
       m.rests.filter((r) => r.outcome.kind !== "point" || r.outcome.winner === "a"),
     );
     expect(new Set(lost.map(reason)).size).toBeGreaterThanOrEqual(4);
+  });
+
+  it("sees Hard vary its shots and Easy hardly ever", () => {
+    const shots = (id: string) => {
+      const of = (t: keyof ShotCounts) => matches.reduce((n, m) => n + m.shots[id]![t], 0);
+      const all = of("drive") + of("cut") + of("lob") + of("boast");
+      return { drive: of("drive"), boast: of("boast"), varied: 1 - of("cut") / all };
+    };
+    // About 20% over many sets (250).
+    const hard = shots("a");
+    expect(hard.drive).toBeGreaterThan(0);
+    expect(hard.boast).toBeGreaterThan(0);
+    expect(hard.varied).toBeGreaterThan(0.12);
+    expect(hard.varied).toBeLessThan(0.28);
+    expect(shots("b").varied).toBeLessThan(0.05);
   });
 
   it("rarely lets the ball touch a player", () => {

@@ -170,8 +170,6 @@ function chaseValue(world: World, mark: ChaseMark, end: Side): number {
 const BODY = 0.4;
 /** Steps after contact the ball is kept clear of the body. */
 const MISSED = Math.round(0.3 / STEP);
-/** Boasts are played from this close to the net. ⚠ verify */
-const BOAST_RANGE = 7;
 
 /**
  * Steps predicted past the rest being decided: the last candidate can come a
@@ -299,15 +297,15 @@ const CLEAN = grade(0, false);
  * Steps of a struck ball's flight forecast in one step of play. A stroke is at
  * least SWING_TIME away when it's planned, 60 steps, and each forecast takes
  * at most three: one to plan the shot and two to fly it. So there's time for
- * 19, more than twice as many as `strokesToTry` ever gives.
+ * 19, and `strokesToTry` never gives more than 11.
  */
 const FORECAST_SLICE = FORECAST_STEPS / 2;
 
 /** Strokes to weigh up together. */
 interface Option {
   readonly strokes: readonly Stroke[];
-  /** Only worth playing if its forecast wins the rest; or else the next option. */
-  readonly toWin: boolean;
+  /** Only played if its best forecast is worth this (0 to 1); or else the next option. */
+  readonly worth: number;
 }
 
 /** A forecast part way through: the ball as struck, and the rest so far. */
@@ -374,11 +372,11 @@ function fly(world: World, flight: Flight): { readonly flight: Flight; readonly 
 function choose(world: World, plan: Plan): Plan {
   const c = plan.choosing;
   if (!c) return plan;
-  const { strokes, toWin } = c.options[0]!;
+  const { strokes, worth } = c.options[0]!;
   const stroke = strokes[c.next]!;
   const chosen = (s: Stroke): Plan => ({ ...plan, stroke: aimed(s, c.spread), choosing: null });
   // Nothing to compare it with.
-  if (!toWin && strokes.length === 1) return chosen(stroke);
+  if (worth === 0 && strokes.length === 1) return chosen(stroke);
   if (!c.flight) return { ...plan, choosing: { ...c, flight: begin(world, c, stroke) } };
   const { flight, done } = fly(world, c.flight);
   if (!done) return { ...plan, choosing: { ...c, flight } };
@@ -387,7 +385,7 @@ function choose(world: World, plan: Plan): Plan {
   if (value === 1) return chosen(stroke);
   if (c.next + 1 < strokes.length)
     return { ...plan, choosing: { ...c, next: c.next + 1, best, flight: null } };
-  if (!toWin) return chosen(best.stroke);
+  if (best.value >= worth) return chosen(best.stroke);
   const options = c.options.slice(1);
   return { ...plan, choosing: { ...c, options, next: 0, best: null, flight: null } };
 }
@@ -425,11 +423,32 @@ const BEAT_CHASE: Readonly<Record<Side, readonly number[]>> = {
 };
 
 /**
- * The strokes to weigh up, best kind first. The last option doesn't have to
- * win, so there's always a stroke.
+ * Aims along the court for a drive from each end, the harder to return first,
+ * and what its forecast must be worth: from the hazard end a short chase near
+ * the Dedans wall, and from the service end a ball that wins if it's left. A
+ * drive hardly ever gets up into the Dedans. A low one near the net goes into it,
+ * and so is never worth playing. ⚠ verify
+ */
+const DRIVES: Readonly<Record<Side, { readonly ys: readonly number[]; readonly worth: number }>> = {
+  hazard: { ys: [-0.2, 0.2], worth: 0.6 },
+  service: { ys: [0, 0.4], worth: 1 },
+};
+
+/**
+ * Boasts are played at balls this close to the net (m), and only if the
+ * forecast is worth this. From further back, one a little mistimed often
+ * doesn't get over. ⚠ verify
+ */
+const BOAST_RANGE = 8;
+const BOAST_WORTH = 0.5;
+
+/**
+ * The strokes to weigh up for a contact at `ball`, best kind first. The last
+ * option is played whatever it's worth, so there's always a stroke.
  */
 function strokesToTry(
   me: Athlete,
+  ball: Vec3,
   rest: RallyState,
   preset: AiPreset,
   random: () => number,
@@ -437,33 +456,36 @@ function strokesToTry(
   const options: Option[] = [];
   const chase = rest.setup.playingFor;
   const attacking = chase !== null && chase.mark.side !== me.end;
+  // A change from the cut, when the ball suits it.
+  if (random() < preset.drive) {
+    const { ys, worth } = DRIVES[me.end];
+    options.push({ strokes: strokesOf("drive", [(random() - 0.5) * 1.2], ys), worth });
+  }
+  if (Math.abs(ball.z) < BOAST_RANGE && random() < preset.boast)
+    options.push({ strokes: strokesOf("boast", [0], [0.8]), worth: BOAST_WORTH });
   if (chase !== null && random() < preset.craft) {
     const x = (random() - 0.5) * 1.2;
     // Defending: a Fall anywhere on the attacker's side wins (Law 9.3(b)),
     // so a safe cut, not too deep.
     if (!attacking)
-      return [{ strokes: strokesOf("cut", [x], [random() * 0.4 - 0.1]), toWin: false }];
+      return [...options, { strokes: strokesOf("cut", [x], [random() * 0.4 - 0.1]), worth: 0 }];
     // Attacking: whichever stroke its forecast says beats the chase.
-    options.push({ strokes: strokesOf("cut", [x], BEAT_CHASE[me.end]), toWin: true });
+    options.push({ strokes: strokesOf("cut", [x], BEAT_CHASE[me.end]), worth: 1 });
   }
   // Going for an opening, when one of the strokes for it would go in from here.
   if (!attacking && random() < preset.ambition)
-    options.push({ strokes: OPENINGS[me.end], toWin: true });
-  // A boast now and then, from close to the net.
-  const near = Math.abs(me.motion.position.z) < BOAST_RANGE;
-  if (near && random() < preset.boast)
-    return [...options, { strokes: strokesOf("boast", [0], [0]), toWin: false }];
+    options.push({ strokes: OPENINGS[me.end], worth: 1 });
   // From the hazard end, a cut that dies near the Dedans wall: a short chase,
   // hard to beat when they change ends.
   if (!attacking && me.end === "hazard" && random() < preset.craft) {
     const x = (random() - 0.5) * 1.2;
-    return [...options, { strokes: strokesOf("cut", [x], SHORT_CHASE), toWin: false }];
+    return [...options, { strokes: strokesOf("cut", [x], SHORT_CHASE), worth: 0 }];
   }
   // A safe cut deep to the far end: a good chase, beyond the Service Line,
   // or better than the chase being played for.
   const x = (random() - 0.5) * 1.2;
   const y = attacking ? 1 : 0.4 + random() * 0.6;
-  return [...options, { strokes: strokesOf("cut", [x], [y]), toWin: false }];
+  return [...options, { strokes: strokesOf("cut", [x], [y]), worth: 0 }];
 }
 
 /**
@@ -625,7 +647,7 @@ function makePlan(
         me,
         at: states[target.i]!,
         rest: target.rest,
-        options: strokesToTry(me, target.rest, preset, random),
+        options: strokesToTry(me, path[target.i]!, target.rest, preset, random),
         next: 0,
         best: null,
         flight: null,

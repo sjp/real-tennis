@@ -182,11 +182,34 @@ describe("choosing a stroke", () => {
     ),
     rally: startRally(start.rally.setup, "a"),
   };
+  /** A soft ball dropping near the net, with b defending a chase at the hazard end. */
+  const defending: PlayState = {
+    ...struck,
+    athletes: struck.athletes.map((a) =>
+      a.id === "b" ? { ...a, motion: { ...a.motion, position: { x: 1, z: 5 } } } : a,
+    ) as never,
+    sim: initialState(
+      {
+        position: vec(0, 2.5, -1),
+        velocity: aimAt(world.ball, vec(0, 2.5, -1), vec(0, world.ball.radius, 2), ZERO, {
+          elevation: 0.5,
+        }),
+        spin: ZERO,
+      },
+      start.sim.time,
+    ),
+    rally: startRally(
+      { ...start.rally.setup, playingFor: chaseName(court, { side: "hazard", distance: 1 }) },
+      "a",
+    ),
+  };
   // Perfect in its stroke, so only the choice is tested.
   const exact = (ambition: number, craft = 0) => ({
     ...AI_PRESETS.hard,
     ambition,
     craft,
+    drive: 0,
+    boast: 0,
     timing: 0,
     noise: 0,
     aim: 0,
@@ -216,6 +239,49 @@ describe("choosing a stroke", () => {
     const crafted = chase(1);
     expect(crafted).toBeLessThan(2);
     expect(crafted).toBeLessThan(chase(0));
+  });
+
+  /** The stroke b settles on for a ball it meets at `height`, `back` from the net. */
+  function strokeAt(
+    height: number,
+    back: number,
+    wants: Partial<AiPreset>,
+    setup = start.rally.setup,
+  ) {
+    const b = athleteOf(start, "b");
+    const me: Athlete = { ...b, motion: { ...b.motion, position: { x: 0, z: back } } };
+    const o = idealOffset(me.end, false);
+    // Near the top of a bounce, so it's struck close to where it is now.
+    const at = vec(o.x, height, back + o.z);
+    const sim = initialState({ position: at, velocity: vec(0, 1.5, 0), spin: ZERO }, 3);
+    const rest = { ...startRally(setup, "a"), crossed: true, drop: "hazard" as const };
+    const preset = { ...exact(0), reaction: 0, ...wants };
+    const view = { me, sim, rally: rest, live: true, since: 0 };
+    let memory: AiMemory = FRESH;
+    for (let i = 0; i < 60; i++)
+      memory = aiInput(world, view, preset, memory, seeded(1), playerCapsule(me)).memory;
+    expect(memory.plan?.swingAt).not.toBeNull();
+    expect(memory.plan?.choosing).toBeNull();
+    return memory.plan?.stroke.shot;
+  }
+
+  it("drives a ball that suits it, but not a low one near the net", () => {
+    expect(strokeAt(0.5, 10, { drive: 1 })).toBe("drive");
+    expect(strokeAt(0.5, 10, { drive: 0 })).toBe("cut");
+    expect(strokeAt(0.25, 3, { drive: 1 })).toBe("cut");
+  });
+
+  it("boasts when defending a chase, but not from the back of the court", () => {
+    expect(strokeAt(0.9, 5, { boast: 1 }, defending.rally.setup)).toBe("boast");
+    expect(strokeAt(0.9, 11, { boast: 1 }, defending.rally.setup)).toBe("cut");
+  });
+
+  it("wins the rest with a boast nobody returns when defending a chase", () => {
+    // Any Fall at the service end wins, unless it beats the chase.
+    const { hits, state } = play(defending, "b", { ...exact(0), boast: 1 }, 1);
+    expect(hits).toEqual(["b"]);
+    expect(athleteOf(state, "b").shot).toBe("boast");
+    expect(state.rally.outcome).toMatchObject({ kind: "point", winner: "b" });
   });
 });
 
@@ -415,9 +481,10 @@ describe("the AI's input", () => {
 });
 
 describe("weighing up strokes", () => {
-  // As many strokes to weigh up as the AI ever has.
-  const keen = { ...AI_PRESETS.hard, ambition: 1, craft: 1, boast: 0 };
-  const presets = { a: keen, b: keen };
+  // As many strokes to weigh up as the AI ever has. One of them doesn't drive or
+  // boast: a drive often settles it before the rest are tried.
+  const keen = { ...AI_PRESETS.hard, ambition: 1, craft: 1, drive: 1, boast: 1 };
+  const presets = { a: keen, b: { ...keen, drive: 0, boast: 0 } };
 
   it.each([1, 2, 3, 4])("spreads its forecasts over several steps (seed %i)", (seed) => {
     // Each sim step looks up the grid, so this counts the work without a clock.

@@ -16,7 +16,9 @@ export interface AiPreset {
   readonly ambition: number;
   /** How often it plays for a good chase, rather than a plain safe cut. */
   readonly craft: number;
-  /** How often it plays a boast. */
+  /** How often it looks for a drive, played only if its forecast is good. */
+  readonly drive: number;
+  /** The same for a boast, at a ball near enough to the net. */
   readonly boast: number;
   /** How often it weighs up letting the ball go. */
   readonly judgement: number;
@@ -34,7 +36,8 @@ export const AI_PRESETS: Readonly<Record<AiLevel, AiPreset>> = {
     speed: 0.69,
     aim: 0.5,
     ambition: 0.05,
-    boast: 0.1,
+    drive: 0.003,
+    boast: 0.01,
     craft: 0.1,
     judgement: 0.1,
     keep: 0.6,
@@ -47,7 +50,8 @@ export const AI_PRESETS: Readonly<Record<AiLevel, AiPreset>> = {
     speed: 0.75,
     aim: 0.3,
     ambition: 0.15,
-    boast: 0.05,
+    drive: 0.055,
+    boast: 0.23,
     craft: 0.5,
     judgement: 0.5,
     keep: 0.6,
@@ -60,7 +64,8 @@ export const AI_PRESETS: Readonly<Record<AiLevel, AiPreset>> = {
     speed: 0.9,
     aim: 0.15,
     ambition: 0.3,
-    boast: 0.05,
+    drive: 0.125,
+    boast: 0.45,
     craft: 0.9,
     judgement: 0.95,
     keep: 0.6,
