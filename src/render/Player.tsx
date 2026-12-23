@@ -11,13 +11,16 @@ import {
   Vector2,
   Vector3,
   type Group,
+  type MeshBasicMaterial,
 } from "three";
 import type { Athlete, AutoSoon } from "../game/player.ts";
 import { standardPlayer } from "../player/movement.ts";
 import type { Vec3 } from "../sim/vec.ts";
 import { blobShadow } from "./blob.ts";
-import { drawFigure, type Figure } from "./figure.ts";
+import { FADE, FADED, fadeOpacity, nextFade } from "./fade.ts";
+import { drawFigure, elsewhere, type Figure } from "./figure.ts";
 import { ANKLE, HIP, legPose, SHIN, THIGH } from "./legs.ts";
+import { useReducedMotion } from "./media.ts";
 import {
   FOREARM,
   HANDLE_LENGTH,
@@ -72,6 +75,7 @@ const HAIR = "#4a3222";
 const FRAME = "#b8854f";
 const GRIP = "#5a3a22";
 const STRINGS = "#f6f1e0";
+const STRINGS_OPACITY = 0.35;
 const TRIM = "#2f64a8";
 
 /** The top of the shirt, just above the arm pivots. */
@@ -120,6 +124,21 @@ function Sleeve({ shirt, trim }: { shirt: MeshStandardMaterial; trim: MeshStanda
   );
 }
 
+/** Draws materials see-through, or solid at 1. */
+function fadeAll(materials: Readonly<Record<string, MeshStandardMaterial>>, opacity: number) {
+  const see = opacity < 1;
+  for (const [name, mat] of Object.entries(materials)) {
+    if (name === "strings") {
+      mat.opacity = STRINGS_OPACITY * opacity;
+      continue;
+    }
+    // A different shader, so only changed when it must be.
+    if (mat.transparent !== see) mat.needsUpdate = true;
+    mat.transparent = see;
+    mat.opacity = opacity;
+  }
+}
+
 /** What the figure is drawn from, read every frame. */
 export type PlayerView = () => {
   readonly athlete: Athlete;
@@ -144,9 +163,13 @@ export const Player = memo(function Player({
   /** Everything above the belt but the racket arm, which joins it at the shoulder. */
   const chest = useRef<Group>(null);
   const head = useRef<Group>(null);
+  const shadow = useRef<MeshBasicMaterial>(null);
   const arm = useRef<Group>(null);
   const elbow = useRef<Group>(null);
   const drawn = useRef<Figure>(null);
+  // Fades in at first too, which gets the fade's shaders ready before play.
+  const fade = useRef(FADE);
+  const reduced = useReducedMotion();
   const free = useRef<Group>(null);
   const freeElbow = useRef<Group>(null);
   const wrist = useRef<Group>(null);
@@ -171,7 +194,7 @@ export const Player = memo(function Player({
       strings: new MeshStandardMaterial({
         color: STRINGS,
         transparent: true,
-        opacity: 0.35,
+        opacity: STRINGS_OPACITY,
         side: DoubleSide,
         depthWrite: false,
       }),
@@ -208,9 +231,17 @@ export const Player = memo(function Player({
     };
   }, []);
 
-  useFrame(() => {
+  useFrame((_, delta) => {
     const { athlete: s, time, soon, ball } = view();
     if (!body.current || !figure.current || !arm.current) return;
+    const gone = drawn.current !== null && elsewhere(drawn.current, s, time);
+    // With reduced motion, it cuts to the new place (213).
+    fade.current = reduced ? FADED : nextFade(fade.current, gone, delta);
+    const opacity = fadeOpacity(fade.current);
+    fadeAll(m, opacity);
+    if (shadow.current) shadow.current.opacity = opacity;
+    // Still fading out where they were.
+    if (gone && fade.current < FADE) return;
     body.current.position.set(s.motion.position.x, 0, s.motion.position.z);
     body.current.rotation.y = s.end === "service" ? 0 : Math.PI;
     const now = (drawn.current = drawFigure(drawn.current, s, time, soon, ball));
@@ -257,7 +288,7 @@ export const Player = memo(function Player({
     <group ref={body}>
       <mesh rotation={[-Math.PI / 2, 0, 0]} position={[0, 0.004, 0]} renderOrder={1}>
         <planeGeometry args={[0.95, 0.95]} />
-        <meshBasicMaterial map={blobShadow()} transparent depthWrite={false} />
+        <meshBasicMaterial ref={shadow} map={blobShadow()} transparent depthWrite={false} />
       </mesh>
       <group ref={figure}>
         <group ref={hips}>
