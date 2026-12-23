@@ -18,7 +18,10 @@ import type { Lesson, StepView } from "./lessons.ts";
 
 /** Seconds between one drill rest ending and the next feed or service. */
 export const FEED_PAUSE = 1.2;
-/** A drill rest that hasn't ended after this long is fed again. */
+/**
+ * A drill rest that hasn't ended after this long is fed again. A server can
+ * hold the ball for as long as they like: it counts from the toss (244).
+ */
 const FEED_TIMEOUT = 10;
 
 export type LessonGame =
@@ -27,7 +30,7 @@ export type LessonGame =
       readonly practice: PracticeState;
       /** When the last rest ended, or null while one is in play. */
       readonly idle: number | null;
-      /** When the current rest was fed. */
+      /** When the current rest was fed, or its service tossed. */
       readonly fed: number;
     }
   | { readonly kind: "match"; readonly play: PlayState; readonly memory: AiMemory };
@@ -126,8 +129,10 @@ function drillStep(
   const over =
     p.rally === null || outcome !== null || (p.serve === null && (!p.sim.live || p.sim.asleep));
   let idle = over ? (g.idle ?? now) : null;
-  let fed = g.fed;
-  if ((idle !== null && now - idle >= FEED_PAUSE) || now - fed > FEED_TIMEOUT) {
+  const holding = p.serve === "ready";
+  let fed = g.practice.serve === "ready" && !holding ? now : g.fed;
+  const stuck = !holding && now - fed > FEED_TIMEOUT;
+  if ((idle !== null && now - idle >= FEED_PAUSE) || stuck) {
     p =
       setup.kind === "drill" && setup.feed === "serve"
         ? startServe(world.court, p)
