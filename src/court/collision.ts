@@ -40,6 +40,8 @@ export interface CollisionPolygon {
   readonly surface: SurfaceId;
   readonly vertices: readonly Vec3[];
   readonly normal: Vec3;
+  /** The opening this is the ledge of: a ball at rest on it has entered (Law 2). */
+  readonly ledge?: OpeningId;
 }
 
 /** An edge the ball can strike, e.g. a penthouse edge or a post corner. */
@@ -158,8 +160,8 @@ export function collisionGeometry(court: CourtDefinition): CollisionPrimitive[] 
   const e = p.edgeHeight;
   const w = p.wallHeight;
   const below = e - p.bandeauHeight;
-  const poly = (surface: SurfaceId, vertices: Vec3[], normal: Vec3) =>
-    out.push({ kind: "polygon", surface, vertices, normal });
+  const poly = (surface: SurfaceId, vertices: Vec3[], normal: Vec3, ledge?: OpeningId) =>
+    out.push({ kind: "polygon", surface, vertices, normal, ...(ledge && { ledge }) });
   const seg = (surface: SurfaceId, a: Vec3, b: Vec3) =>
     out.push({ kind: "segment", surface, a, b });
   const v = (x: number, y: number, z: number): Vec3 => ({ x, y, z });
@@ -225,6 +227,7 @@ export function collisionGeometry(court: CourtDefinition): CollisionPrimitive[] 
               frame.at(r.u0, y, o.depth),
             ],
             v(0, up, 0),
+            up === 1 ? o.id : undefined,
           );
         }
       }

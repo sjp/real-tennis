@@ -217,6 +217,57 @@ describe("openings", () => {
     expect(events.at(-1)).toMatchObject({ type: "enteredOpening", opening: id });
   });
 
+  /** A ball over the middle of an opening's ledge, `depth` past the wall and `up` above rest. */
+  const onLedge = (id: string, depth: number, up: number, speed: number, spin = 0) => {
+    const { rect, wall } = court.openings.find((o) => o.id === id)!;
+    const u = (rect.u0 + rect.u1) / 2;
+    const y = rect.y0 + r + up;
+    // Speed is into the opening; spin that rolls the ball back out of it is positive.
+    switch (wall) {
+      case "dedans":
+        return launch(vec(u, y, -hl - depth), vec(0, 0, -speed), vec(spin, 0, 0));
+      case "grille":
+        return launch(vec(u, y, hl + depth), vec(0, 0, speed), vec(-spin, 0, 0));
+      default:
+        return launch(vec(hw + depth, y, u), vec(speed, 0, 0), vec(0, 0, spin));
+    }
+  };
+
+  // 248: Law 2, a ball at rest on an opening's ledge has entered it. Without a
+  // recess there's no ledge to rest on: the ball enters at the wall.
+  it.each(court.openings.map((o) => [o.id, o.depth] as const))(
+    "captures a ball coming to rest on the ledge of the %s",
+    (id, depth) => {
+      const start = depth > 0 ? onLedge(id, 0.1, 0.02, 0.2) : onLedge(id, -0.01, 0.02, 0.2);
+      const { events, state } = predict(world, start, 10);
+      expect(events.filter((e) => e.type === "enteredOpening")).toHaveLength(1);
+      expect(events.at(-1)).toMatchObject({
+        type: "enteredOpening",
+        opening: id,
+        surface: `opening:${id}`,
+      });
+      expect(state).toMatchObject({ captured: id, live: false });
+      // Short of the sensor at the back of a recess, so it's the rest that counts.
+      const { x, z } = state.ball.position;
+      const reached = Math.max(x - hw, Math.abs(z) - hl);
+      expect(reached).toBeLessThan(depth > 0 ? depth - 0.05 : 0.01);
+    },
+  );
+
+  it.each(recessed.map((o) => o.id))("keeps a ball that leaves the ledge of the %s live", (id) => {
+    const starts = [
+      // Rolling out, bouncing out, and going in but spun back out.
+      onLedge(id, 0.1, 0, -0.6),
+      onLedge(id, 0.2, 0.3, -0.8),
+      onLedge(id, 0.1, 0, 0.3, 100),
+    ];
+    for (const start of starts) {
+      const { events } = predict(world, start, 3);
+      expect(types(events)).not.toContain("enteredOpening");
+      expect(types(events)).toContain("floorBounce");
+    }
+  });
+
   it("keeps a ball dropping into a gallery's recess off the floor below", () => {
     const o = court.openings.find((o) => o.id === "winningGallery")!;
     const u = (o.rect.u0 + o.rect.u1) / 2;

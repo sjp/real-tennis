@@ -53,6 +53,8 @@ type Body = Bounds &
         readonly origin: Vec3;
         readonly normal: Vec3;
         readonly edges: readonly Edge[];
+        /** The opening this is the ledge of, if it's one. */
+        readonly ledge: OpeningId | null;
       }
     | {
         /** A sensor: crossing it against its normal enters the opening. */
@@ -184,6 +186,7 @@ export function createWorld(
           origin: p.vertices[0]!,
           normal: p.normal,
           edges: polygonEdges(p.vertices, p.normal),
+          ledge: p.ledge ?? null,
           ...bounds(p.vertices, r),
         });
         break;
@@ -266,7 +269,7 @@ const SLEEP_SPEED = 0.01;
 const NICK_WINDOW = 0.01;
 /** Most contacts resolved in one step. */
 const MAX_CONTACTS = 8;
-/** Rolling resistance on the floor, as a fraction of g (⚠ verify). */
+/** Rolling resistance on the floor or a ledge, as a fraction of g (⚠ verify). */
 const ROLLING_RESISTANCE = 0.03;
 
 interface Hit {
@@ -383,6 +386,8 @@ export function step(
   let ball = state.ball;
   let remaining = dt;
   let rolling = false;
+  /** The opening whose ledge the ball rolls on. */
+  let ledge: OpeningId | null = null;
   const emit = (e: SimEvent) => {
     if (s.live) events.push(e);
   };
@@ -444,6 +449,8 @@ export function step(
         rolling = true;
         // A ball struck along the floor still touches it (193).
         if (s.bounces === 0) touchFloor(at);
+      } else if ("kind" in body && body.kind === "polygon" && body.ledge !== null) {
+        ledge = body.ledge;
       }
       continue;
     }
@@ -489,24 +496,36 @@ export function step(
     ball = { ...ball, velocity: ZERO, spin: ZERO };
   }
 
-  if (rolling) {
-    // Only the motion along the floor: gravity's pull this step isn't rolling.
+  if (rolling || ledge !== null) {
+    // Only the motion along the surface: gravity's pull this step isn't rolling.
     const v = ball.velocity;
     const speed = Math.hypot(v.x, v.z);
     const slowed = Math.max(0, speed - ROLLING_RESISTANCE * p.gravity * dt);
     const k = speed > 0 ? slowed / speed : 0;
     ball = { ...ball, velocity: vec(v.x * k, v.y, v.z * k) };
-    if (s.live && s.bounces > 0 && slowed < REST_SPEED) {
-      emit({ time: s.time, position: ball.position, type: "restOnFloor", surface: "floor" });
-      s.live = false;
-    }
-    if (slowed < SLEEP_SPEED) {
-      ball = { position: { ...ball.position, y: p.radius }, velocity: ZERO, spin: ZERO };
-      s.asleep = true;
-      // A ball at rest can't be live: say so, whatever its bounces (193).
-      if (s.live) {
+    if (ledge !== null) {
+      // At rest on its ledge, a ball has entered an opening (Law 2). One still
+      // spinning isn't at rest: it could yet roll back into court.
+      const spinning = Math.hypot(ball.spin.x, ball.spin.z) * p.radius;
+      if (slowed < SLEEP_SPEED && spinning < SLEEP_SPEED) {
+        const at = { time: s.time, position: ball.position };
+        emit({ ...at, type: "enteredOpening", opening: ledge, surface: `opening:${ledge}` });
+        s.captured = ledge;
+        s.live = false;
+      }
+    } else {
+      if (s.live && s.bounces > 0 && slowed < REST_SPEED) {
         emit({ time: s.time, position: ball.position, type: "restOnFloor", surface: "floor" });
         s.live = false;
+      }
+      if (slowed < SLEEP_SPEED) {
+        ball = { position: { ...ball.position, y: p.radius }, velocity: ZERO, spin: ZERO };
+        s.asleep = true;
+        // A ball at rest can't be live: say so, whatever its bounces (193).
+        if (s.live) {
+          emit({ time: s.time, position: ball.position, type: "restOnFloor", surface: "floor" });
+          s.live = false;
+        }
       }
     }
   }
