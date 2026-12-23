@@ -335,6 +335,48 @@ describe("walls", () => {
     expect(Math.min(...path.map((p) => p.y))).toBeGreaterThan(top);
   });
 
+  describe("the Tambour's end, above the Grille Penthouse (245)", () => {
+    const { edgeHeight: e, wallHeight: w, depth } = court.penthouses;
+    const roofAt = (z: number) => e + ((z - hl) / depth.grille) * (w - e);
+    const tz0 = tz1 - court.tambour.projection / Math.tan((court.tambour.angle * Math.PI) / 180);
+    const inTambour = ({ x, y, z }: Vec3) =>
+      y < court.outOfCourtHeight.main &&
+      z > tz0 &&
+      z < hl &&
+      x < -hw + court.tambour.projection * Math.min(1, (z - tz0) / (tz1 - tz0));
+
+    it("keeps balls coming off the roof outside, and never leaves one live", () => {
+      const random = seeded(245);
+      const between = (a: number, b: number) => a + (b - a) * random();
+      for (let i = 0; i < 400; i++) {
+        const z = between(hl + 0.05, hl + depth.grille - 0.05);
+        const start = launch(
+          vec(between(-hw + 0.04, -hw + 0.9), roofAt(z) + between(0.06, 2.5), z),
+          vec(between(-3, 3), between(-4, 3), between(-12, -1)),
+        );
+        const { path, state } = predict(world, start, 20);
+        expect(path.some(inTambour), `ball ${String(i)}`).toBe(false);
+        expect(state.live, `ball ${String(i)}`).toBe(false);
+      }
+    });
+
+    it("reports a ball that stops against it as lodged", () => {
+      const start = launch(vec(-hw + 0.2, roofAt(hl + 0.5) + 0.1, hl + 0.5), ZERO);
+      const { events, state } = predict(world, start, 10);
+      expect(types(events).at(-1)).toBe("lodged");
+      expect(types(events)).not.toContain("floorBounce");
+      expect(state).toMatchObject({ live: false, asleep: true });
+      expect(state.ball.position.z).toBeCloseTo(hl + r);
+    });
+
+    it("lets a ball rolling along it drop back into court", () => {
+      const start = launch(vec(tx - 0.1, roofAt(hl + 0.5) + 0.1, hl + 0.5), vec(1, 0, 0));
+      const { events } = predict(world, start, 10);
+      expect(types(events)).toContain("floorBounce");
+      expect(types(events)).not.toContain("lodged");
+    });
+  });
+
   it("stops a ball barely moving into a wall, without a bounce or an event", () => {
     const { events, state } = predict(
       weightless,

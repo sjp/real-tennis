@@ -22,9 +22,33 @@ describe("collisionGeometry", () => {
       .filter((p) => !p.surface.startsWith("joue:"))
       // The tambour's top faces up, above the test point.
       .filter((p) => !(p.normal.y === 1 && p.vertices[0]!.y > inside.y))
+      // Its end faces the Grille Wall, away from the test point (245).
+      .filter((p) => !(p.surface === "tambour" && p.normal.z === 1))
       .filter((p) => dot(sub(inside, p.vertices[0]!), p.normal) <= 0)
       .map((p) => p.surface);
     expect(backwards).toEqual([]);
+  });
+
+  it("closes the Tambour's end above the Grille Penthouse (245)", () => {
+    const hl = court.floor.length / 2;
+    const x0 = -court.floor.width / 2;
+    const x1 = x0 + court.tambour.projection;
+    const y0 = court.penthouses.edgeHeight;
+    const y1 = court.outOfCourtHeight.main;
+    const end = polygons.find((p) => p.surface === "tambour" && p.normal.z === 1)!;
+    expect(end.vertices).toEqual([
+      { x: x0, y: y0, z: hl },
+      { x: x0, y: y1, z: hl },
+      { x: x1, y: y1, z: hl },
+      { x: x1, y: y0, z: hl },
+    ]);
+    const segments = prims.filter((p) => p.kind === "segment");
+    expect(segments).toContainEqual(
+      expect.objectContaining({ surface: "tambour", a: end.vertices[3], b: end.vertices[2] }),
+    );
+    expect(segments).toContainEqual(
+      expect.objectContaining({ surface: "outOfCourt", a: end.vertices[1], b: end.vertices[2] }),
+    );
   });
 
   it("gives each post-less opening edges at its sill, lintel and ends (195)", () => {

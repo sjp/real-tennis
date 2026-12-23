@@ -349,7 +349,8 @@ export function collisionGeometry(court: CourtDefinition): CollisionPrimitive[] 
     v(0, -1, 0),
   );
 
-  // Tambour: an angled face, then a face parallel to the Main Wall up to the Grille Wall.
+  // Tambour: an angled face, then a face parallel to the Main Wall up to the Grille Wall,
+  // and a flat end above the Grille Penthouse (245).
   const tz1 = hl - tambour.edge;
   const tz0 = tz1 - tambour.projection / Math.tan((tambour.angle * Math.PI) / 180);
   const tx = -hw + tambour.projection;
@@ -362,10 +363,13 @@ export function collisionGeometry(court: CourtDefinition): CollisionPrimitive[] 
   );
   poly("tambour", [v(tx, 0, tz1), v(tx, th, tz1), v(tx, th, hl), v(tx, 0, hl)], v(1, 0, 0));
   seg("tambour", v(tx, 0, tz1), v(tx, th, tz1));
+  poly("tambour", [v(-hw, e, hl), v(-hw, th, hl), v(tx, th, hl), v(tx, e, hl)], v(0, 0, 1));
+  seg("tambour", v(tx, e, hl), v(tx, th, hl));
   // Its top is level with the Out of Court Line, and touching the line is out (194).
   poly("outOfCourt", [v(-hw, th, tz0), v(-hw, th, hl), v(tx, th, hl), v(tx, th, tz1)], v(0, 1, 0));
   seg("outOfCourt", v(-hw, th, tz0), v(tx, th, tz1));
   seg("outOfCourt", v(tx, th, tz1), v(tx, th, hl));
+  seg("outOfCourt", v(-hw, th, hl), v(tx, th, hl));
 
   out.push({ kind: "net", surface: "net", x0: -hw, x1: hw });
   return out;
