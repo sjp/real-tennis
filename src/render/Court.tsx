@@ -1,36 +1,60 @@
 import { memo, useMemo } from "react";
-import { BufferGeometry, DoubleSide, Float32BufferAttribute } from "three";
+import {
+  DataTexture,
+  DoubleSide,
+  Float32BufferAttribute,
+  LinearFilter,
+  LinearMipmapLinearFilter,
+  RepeatWrapping,
+} from "three";
+import { netStrips, painted } from "./courtLook.ts";
 import { polygonGeometry } from "./geometry.ts";
 import { serviceLineZ, faultLineX } from "../court/classify.ts";
-import { collisionGeometry, netHeightAt, type SurfaceId } from "../court/collision.ts";
+import { collisionGeometry, type SurfaceId } from "../court/collision.ts";
 import type { CourtDefinition, Vec3 } from "../court/types.ts";
 
-const WALL = "#1c1c1c";
 const ROOF = "#8c8c8c";
 const LINE = "#f2f2f2";
 
-function surfaceColour(s: SurfaceId): string {
+/** Colours of the lit surfaces. The rest are `painted`. */
+function surfaceColour(s: SurfaceId): string | null {
   if (s === "floor") return "#7a2a22";
-  if (s === "outOfCourt") return "#3a3a3a";
   if (s.startsWith("penthouse:") || s.startsWith("bandeau:")) return ROOF;
   if (s.startsWith("post:") || s === "netPost") return "#5a4632";
-  return WALL;
+  return null;
 }
 
-function netGeometry(court: CourtDefinition) {
-  const hw = court.floor.width / 2;
-  const steps = 32;
-  const pos: number[] = [];
-  for (let i = 0; i < steps; i++) {
-    const xa = -hw + (2 * hw * i) / steps;
-    const xb = -hw + (2 * hw * (i + 1)) / steps;
-    const ya = netHeightAt(court, xa);
-    const yb = netHeightAt(court, xb);
-    pos.push(xa, 0, 0, xb, 0, 0, xb, yb, 0, xa, 0, 0, xb, yb, 0, xa, ya, 0);
+/** Netting, one hole to a repeat. Far away it blurs into an even haze, not a shimmer. */
+function nettingTexture(): DataTexture {
+  const size = 32;
+  const data = new Uint8Array(size * size * 4).fill(255);
+  for (let i = 0; i < size * size; i++) {
+    const twine = i % size < TWINE || i < TWINE * size;
+    data[i * 4 + 3] = twine ? 255 : 0;
   }
-  const g = new BufferGeometry();
-  g.setAttribute("position", new Float32BufferAttribute(pos, 3));
-  g.computeVertexNormals();
+  const t = new DataTexture(data, size, size);
+  t.wrapS = t.wrapT = RepeatWrapping;
+  t.magFilter = LinearFilter;
+  t.minFilter = LinearMipmapLinearFilter;
+  t.generateMipmaps = true;
+  t.anisotropy = 4;
+  t.needsUpdate = true;
+  return t;
+}
+
+/** The twine's width, in the texture's pixels, and the size of a hole in metres: both larger than life. */
+const TWINE = 4;
+const HOLE = 0.09;
+
+/** Flat upright polygons hung with netting. */
+function nettingGeometry(polys: Parameters<typeof polygonGeometry>[0]) {
+  const g = polygonGeometry(polys);
+  const p = g.getAttribute("position");
+  const n = g.getAttribute("normal");
+  const uv: number[] = [];
+  for (let i = 0; i < p.count; i++)
+    uv.push((n.getX(i) === 0 ? p.getX(i) : p.getZ(i)) / HOLE, p.getY(i) / HOLE);
+  g.setAttribute("uv", new Float32BufferAttribute(uv, 2));
   return g;
 }
 
@@ -58,16 +82,16 @@ function floorLines(court: CourtDefinition): Stripe[] {
 }
 
 export const Court = memo(function Court({ court }: { court: CourtDefinition }) {
-  const { surfaces, sensors, net, lines } = useMemo(() => {
+  const { surfaces, walls, openings, net, netting, lines } = useMemo(() => {
     const prims = collisionGeometry(court);
     const bySurface = new Map<string, { vertices: readonly Vec3[]; normal: Vec3 }[]>();
     const sensors: { vertices: readonly Vec3[]; normal: Vec3 }[] = [];
     for (const p of prims) {
-      if (p.kind === "opening") sensors.push(p);
+      // The Grille has a board at its back instead.
+      if (p.kind === "opening" && p.opening !== "grille") sensors.push(p);
       if (p.kind !== "polygon") continue;
-      // The ceiling would hide the court from the debug camera.
-      if (p.surface === "outOfCourt" && p.normal.y < 0) continue;
       const colour = surfaceColour(p.surface);
+      if (!colour) continue;
       bySurface.set(colour, [...(bySurface.get(colour) ?? []), p]);
     }
     return {
@@ -75,8 +99,10 @@ export const Court = memo(function Court({ court }: { court: CourtDefinition }) 
         colour,
         geometry: polygonGeometry(polys),
       })),
-      sensors: polygonGeometry(sensors),
-      net: netGeometry(court),
+      walls: polygonGeometry(painted(court)),
+      openings: nettingGeometry(sensors),
+      net: nettingGeometry(netStrips(court, 0)),
+      netting: nettingTexture(),
       lines: polygonGeometry(
         floorLines(court).map((s) => ({
           vertices: [
@@ -101,11 +127,24 @@ export const Court = memo(function Court({ court }: { court: CourtDefinition }) 
       <mesh geometry={lines}>
         <meshStandardMaterial color={LINE} />
       </mesh>
-      <mesh geometry={sensors}>
-        <meshStandardMaterial color="#d8d8d8" transparent opacity={0.25} side={DoubleSide} />
+      {/* Not lit or tone mapped: the shades are chosen to tell the walls apart. */}
+      <mesh geometry={walls}>
+        <meshBasicMaterial vertexColors toneMapped={false} />
+      </mesh>
+      {/* Seen from the court only, so it's clear from behind the Dedans. */}
+      <mesh geometry={openings}>
+        <meshBasicMaterial map={netting} transparent opacity={0.4} depthWrite={false} />
       </mesh>
       <mesh geometry={net}>
-        <meshStandardMaterial color="#e8e8e8" transparent opacity={0.6} side={DoubleSide} />
+        <meshBasicMaterial
+          map={netting}
+          color="#c8c8c8"
+          opacity={0.45}
+          transparent
+          depthWrite={false}
+          side={DoubleSide}
+          forceSinglePass
+        />
       </mesh>
     </group>
   );
