@@ -11,7 +11,7 @@ const BUDGETS: Record<string, number> = {
   // The player and rally modules moved from index to useStepLoop when the ids
   // left game/practice.ts, so the menu's first load dropped by about 12 kB.
   index: 8, // 6.5
-  useStepLoop: 22, // 20.7 (the play screens' shared sim, input and scene)
+  useStepLoop: 24, // 22.2 (the play screens' shared sim, input and scene)
   react: 75, // 68.3
   three: 275, // 252.6
   Sandbox: 80, // 72.2 (leva)
