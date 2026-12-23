@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import { chaseName } from "../court/chase.ts";
 import { standardCourt as court } from "../court/standard.ts";
 import { IDLE, type InputState } from "../input/input.ts";
-import { serveSpot } from "../player/serve.ts";
+import { SERVE_STYLES, serveSpot } from "../player/serve.ts";
 import { startMatch, type MatchConfig } from "../rules/match.ts";
 import { vec, ZERO } from "../sim/vec.ts";
 import { createWorld, initialState, STEP } from "../sim/world.ts";
@@ -59,6 +59,46 @@ describe("a match", () => {
     const next = run(tossed.state, CALL_PAUSE);
     expect(next.state).toMatchObject({ phase: "play", match: { faults: 1, server: "a" } });
     expect(athleteOf(next.state, "a").serve).toBe("ready");
+  });
+
+  /** Steps with `input` for the server until the toss is over, or for 3 s. */
+  function untilTossEnds(state: PlayState, input: (time: number) => InputState) {
+    let s = state;
+    const events: string[] = [];
+    const calls: string[] = [];
+    for (let i = 0; i < Math.round(3 / STEP) && athleteOf(s, "a").serve !== null; i++) {
+      const r = playStep(world, s, { a: input(i * STEP), b: IDLE });
+      s = r.state;
+      events.push(...r.events.map((e) => e.type));
+      calls.push(...r.calls.map((c) => c.id));
+    }
+    return { state: s, events, calls };
+  }
+
+  it("always ends a toss the server runs about under, even into the ball (240)", () => {
+    let touched = 0;
+    for (let style = 1; style <= SERVE_STYLES.length; style++)
+      for (let direction = 0; direction < 16; direction++)
+        for (const delay of [0, 0.1, 0.2, 0.3]) {
+          const angle = (direction * Math.PI) / 8;
+          const move = { x: Math.sin(angle), y: Math.cos(angle) };
+          const chosen = playStep(world, start, { a: { ...IDLE, select: style }, b: IDLE }).state;
+          const { state, events, calls } = untilTossEnds(chosen, (t) => ({
+            ...IDLE,
+            swing: t === 0,
+            sprint: true,
+            move: t >= delay ? move : IDLE.move,
+          }));
+          if (events.includes("playerHit")) touched++;
+          expect({ style, direction, delay, calls }).toEqual({
+            style,
+            direction,
+            delay,
+            calls: ["faultMissed"],
+          });
+          expect(state.phase).toBe("called");
+        }
+    expect(touched).toBeGreaterThan(0);
   });
 
   it("changes ends after a chase with a player on forty", () => {

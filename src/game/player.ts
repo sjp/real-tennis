@@ -330,12 +330,14 @@ export function act(
   return { athlete: a, sim, events, notices, judged };
 }
 
-/** After the ball moves: a tossed ball that reaches the floor is a missed service. */
+/**
+ * After the ball moves: a tossed ball that reaches the floor, or is dead for
+ * any other reason, e.g. touching the server (240), is a missed service.
+ */
 export function afterStep(
   a: Athlete,
-  events: readonly SimEvent[],
+  sim: SimState,
 ): { readonly athlete: Athlete; readonly fault: boolean } {
-  if (a.serve !== "tossed" || !events.some((e) => e.type === "floorBounce"))
-    return { athlete: a, fault: false };
+  if (a.serve !== "tossed" || (sim.live && sim.bounces === 0)) return { athlete: a, fault: false };
   return { athlete: { ...a, serve: null }, fault: true };
 }

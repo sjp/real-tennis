@@ -9,7 +9,6 @@ import {
   toss,
 } from "../player/serve.ts";
 import { SWING_TIME } from "../player/timing.ts";
-import type { SimEvent } from "../sim/events.ts";
 import { vec, ZERO, type Vec3 } from "../sim/vec.ts";
 import { createWorld, initialState, STEP } from "../sim/world.ts";
 import {
@@ -172,26 +171,27 @@ describe("act", () => {
 });
 
 describe("afterStep", () => {
-  const bounce: SimEvent = {
-    type: "floorBounce",
-    time: 1,
-    position: vec(0, 0.03, -8),
-    bounce: 1,
-    surface: "floor",
-  };
+  const ball = { position: vec(0, 1, -8), velocity: ZERO, spin: ZERO };
+  const flying = initialState(ball, 1);
+  const bounced = { ...flying, bounces: 1 };
+  const dead = { ...flying, live: false };
+  const tossed: Athlete = { ...server, serve: "tossed" };
 
   it("faults a tossed ball that reaches the floor (Law 8.1(d)(ii))", () => {
-    const tossed: Athlete = { ...server, serve: "tossed" };
-    expect(afterStep(tossed, [bounce])).toEqual({
+    expect(afterStep(tossed, bounced)).toEqual({
       athlete: { ...tossed, serve: null },
       fault: true,
     });
-    expect(afterStep(tossed, [])).toEqual({ athlete: tossed, fault: false });
+    expect(afterStep(tossed, flying)).toEqual({ athlete: tossed, fault: false });
+  });
+
+  it("faults a tossed ball that dies before the floor (240)", () => {
+    expect(afterStep(tossed, dead)).toEqual({ athlete: { ...tossed, serve: null }, fault: true });
   });
 
   it("leaves anyone not holding a tossed ball alone", () => {
-    expect(afterStep(athlete, [bounce])).toEqual({ athlete, fault: false });
+    expect(afterStep(athlete, bounced)).toEqual({ athlete, fault: false });
     const ready: Athlete = { ...server, serve: "ready" };
-    expect(afterStep(ready, [bounce]).fault).toBe(false);
+    expect(afterStep(ready, held(ball.position, 1)).fault).toBe(false);
   });
 });

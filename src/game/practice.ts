@@ -91,7 +91,7 @@ export function practiceStep(
   const stepped = step(world, s.sim, [playerCapsule(s)]);
   events.push(...stepped.events);
   judged.push(...stepped.events);
-  const after = afterStep(s, stepped.events);
+  const after = afterStep(s, stepped.state);
   s = { ...s, ...after.athlete, sim: stepped.state };
   if (after.fault) {
     notices.push({ type: "serverFault", reason: "missed" });

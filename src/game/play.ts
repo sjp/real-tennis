@@ -161,7 +161,7 @@ export function playStep(
   events.push(...stepped.events);
   judged.push(...stepped.events);
   athletes = athletes.map((a) => {
-    const after = afterStep(a, stepped.events);
+    const after = afterStep(a, stepped.state);
     if (after.fault) {
       notices.push({ player: a.id, notice: { type: "serverFault", reason: "missed" } });
       judged.push({ type: "serverFault", reason: "missed" });
