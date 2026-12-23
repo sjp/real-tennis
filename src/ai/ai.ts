@@ -393,7 +393,7 @@ function chooseShot(
     const best = bestStroke(world, me, at, rest, OPENINGS[me.end]);
     if (best.value === 1) return best.stroke;
   }
-  // A boast only reaches the far side from near the net.
+  // A boast now and then, from close to the net.
   const near = Math.abs(me.motion.position.z) < BOAST_RANGE;
   if (near && random() < preset.boast) return { shot: "boast", aim: { x: 0, y: 0 } };
   // From the hazard end, a cut that dies near the Dedans wall: a short chase,
