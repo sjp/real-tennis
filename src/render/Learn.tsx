@@ -31,7 +31,6 @@ import { describeNotice, HIGHLIGHT, hudPanel, centred, FPS, page } from "./view.
 import { FpsMeter } from "./Fps.tsx";
 import { BALL_JUMP, blendAthlete, blendTime, blendVec, createBlend, type Blend } from "./blend.ts";
 import {
-  BallMesh,
   Explanation,
   HelpPanel,
   HudChases,
@@ -40,6 +39,7 @@ import {
   PlayTouch,
   type PlayViews,
 } from "./play.tsx";
+import { BallMesh } from "./Ball.tsx";
 import { useAnnouncer, type Announcer } from "./announce.ts";
 import {
   chasesOf as matchChases,
@@ -110,7 +110,7 @@ const Loop = memo(function Loop({
     isPaused,
     blend,
     get: store.get,
-    ballOf: (st) => simOf(st).ball.position,
+    simOf,
     step: (input) => {
       const before = store.get();
       const r = lessonStep(world, before, input, Math.random, settings.get().autoHit);

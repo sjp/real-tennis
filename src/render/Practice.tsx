@@ -30,7 +30,6 @@ import { FpsMeter } from "./Fps.tsx";
 import { BALL_JUMP, blendAthlete, blendTime, blendVec, createBlend, type Blend } from "./blend.ts";
 import { settings, useSettings } from "./settings.ts";
 import {
-  BallMesh,
   Explanation,
   HelpPanel,
   PlayScene,
@@ -38,6 +37,7 @@ import {
   PlayTouch,
   type PlayViews,
 } from "./play.tsx";
+import { BallMesh } from "./Ball.tsx";
 import { useAnnouncer, type Announcer } from "./announce.ts";
 import { choiceOf as choice, createStore, type Store } from "./playState.ts";
 import { useStepLoop } from "./useStepLoop.ts";
@@ -75,7 +75,7 @@ const Loop = memo(function Loop({
     isPaused,
     blend,
     get: store.get,
-    ballOf: (s) => s.sim.ball.position,
+    simOf: (s) => s.sim,
     step: (input) => {
       const before = store.get();
       const r = practiceStep(world, before, input, settings.get().autoHit);

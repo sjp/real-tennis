@@ -1,12 +1,11 @@
 import { useFrame, useThree } from "@react-three/fiber";
 import { useEffect, useRef, type RefObject } from "react";
-import type { Mesh } from "three";
-import type { Vec3 } from "../court/types.ts";
 import { IDLE, type InputState } from "../input/input.ts";
 import { keyboard, type Keyboard } from "../input/keyboard.ts";
 import { mergeInputs, type Touch } from "../input/touch.ts";
-import { STEP } from "../sim/world.ts";
-import { BALL_JUMP, blendVec, STEP_FIRST, type Blend } from "./blend.ts";
+import { STEP, type SimState } from "../sim/world.ts";
+import type { DrawnBall } from "./ballLook.ts";
+import { BALL_JUMP, blendTime, blendVec, STEP_FIRST, type Blend } from "./blend.ts";
 import { advance } from "./stepLoop.ts";
 
 /**
@@ -14,7 +13,7 @@ import { advance } from "./stepLoop.ts";
  * owns the keyboard, merged with the touch `pad`. While `isPaused`, nothing
  * steps, and the frame that resumes is skipped, so the key that resumes isn't
  * a swing; the same when the canvas stops its frame loop. `frame` may change the input once a frame, before stepping.
- * Returns the ball's mesh.
+ * Returns the ball to draw, changed in place.
  */
 export function useStepLoop<S>({
   pad,
@@ -22,7 +21,7 @@ export function useStepLoop<S>({
   blend,
   get,
   step,
-  ballOf,
+  simOf,
   frame,
 }: {
   pad: Touch;
@@ -31,10 +30,10 @@ export function useStepLoop<S>({
   blend: Blend<S>;
   get: () => S;
   step: (input: InputState) => void;
-  ballOf: (s: S) => Vec3;
+  simOf: (s: S) => SimState;
   frame?: (input: InputState) => InputState;
-}): RefObject<Mesh | null> {
-  const ball = useRef<Mesh>(null);
+}): RefObject<DrawnBall | null> {
+  const ball = useRef<DrawnBall>(null);
   // Made in an effect, not a memo, so a discarded render leaves no listeners (202).
   const keys = useRef<Keyboard | null>(null);
   const loop = useRef({ acc: 0, paused: false });
@@ -69,8 +68,12 @@ export function useStepLoop<S>({
       step(i);
     });
     blend.at(l.acc / STEP);
-    const at = blendVec(ballOf(blend.prev()), ballOf(get()), blend.t(), BALL_JUMP);
-    ball.current?.position.set(at.x, at.y, at.z);
+    const prev = simOf(blend.prev());
+    const now = simOf(get());
+    const b = (ball.current ??= { position: now.ball.position, time: now.time, state: now.ball });
+    b.position = blendVec(prev.ball.position, now.ball.position, blend.t(), BALL_JUMP);
+    b.time = blendTime(prev.time, now.time, blend.t());
+    b.state = now.ball;
     // Before anything draws from the state this frame.
   }, STEP_FIRST);
 

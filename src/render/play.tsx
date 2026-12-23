@@ -10,9 +10,7 @@ import {
   useState,
   useSyncExternalStore,
   type ReactNode,
-  type RefObject,
 } from "react";
-import type { Mesh } from "three";
 import { standardCourt as court } from "../court/standard.ts";
 import type { CourtFeature } from "../court/features.ts";
 import type { FloorPoint, Side, Vec3 } from "../court/types.ts";
@@ -36,16 +34,6 @@ import { AssistRings, Ears, FollowCamera, ServeLine } from "./scene.tsx";
 import { ExplainPanel, Highlight } from "./teach.tsx";
 import { TouchControls, type Extra } from "./TouchControls.tsx";
 import { cameraStart, DPR, FPS, inset, panel, srOnly } from "./view.ts";
-import { world } from "./world.ts";
-
-export function BallMesh({ ball }: { ball: RefObject<Mesh | null> }) {
-  return (
-    <mesh ref={ball}>
-      <sphereGeometry args={[world.ball.radius, 16, 12]} />
-      <meshStandardMaterial color="#f5f0e1" />
-    </mesh>
-  );
-}
 
 /** What the shared scene draws from, made once per screen. */
 export interface PlayViews {
