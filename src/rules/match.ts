@@ -33,7 +33,7 @@ export interface MatchState {
   readonly faults: 0 | 1;
   readonly lastPoint: PlayerId | null;
   readonly lastGame: PlayerId | null;
-  /** A game has been won and the next hasn't had a decided rest yet. */
+  /** The last rest, whatever its outcome, won a game. */
   readonly newGame: boolean;
   readonly winner: PlayerId | null;
 }
@@ -96,14 +96,15 @@ export function rallySetup(m: MatchState): RallySetup {
 export function playRest(m: MatchState, outcome: RallyOutcome): MatchStep {
   if (m.winner !== null) return { state: m, teaching: [] };
   const teaching: TeachingEvent[] = [];
-  let s: MatchState = m;
+  // Only the rest that won a game calls it.
+  let s: MatchState = m.newGame ? { ...m, newGame: false } : m;
 
   switch (outcome.kind) {
     // Law 10(e): the rest counts for nothing, and an earlier fault stands.
     case "let":
-      return { state: m, teaching };
+      return { state: s, teaching };
     case "fault":
-      if (m.faults === 0) return { state: { ...m, faults: 1 }, teaching };
+      if (m.faults === 0) return { state: { ...s, faults: 1 }, teaching };
       // Law 11.2(b).
       teaching.push(teach("doubleFault"));
       s = point(s, receiverOf(s), teaching);
@@ -112,10 +113,9 @@ export function playRest(m: MatchState, outcome: RallyOutcome): MatchStep {
       s = point(s, outcome.winner, teaching);
       break;
     case "chase":
-      s = { ...s, chases: [...s.chases, outcome.call], newGame: false };
+      s = { ...s, chases: [...s.chases, outcome.call] };
       break;
     case "chaseOff":
-      s = { ...s, newGame: false };
       break;
   }
   s = { ...s, faults: 0 };
@@ -145,7 +145,7 @@ function point(m: MatchState, winner: PlayerId, teaching: TeachingEvent[]): Matc
   const won = m.points[winner]! + 1;
   const lost = m.points[loser]!;
   const points = { ...m.points, [winner]: won };
-  const s = { ...m, points, lastPoint: winner, newGame: false };
+  const s = { ...m, points, lastPoint: winner };
   const game = m.config.suddenDeath ? won >= 4 : won >= 4 && won - lost >= 2;
   if (!game) {
     if (m.config.suddenDeath && won === 3 && lost === 3) teaching.push(teach("suddenDeath"));

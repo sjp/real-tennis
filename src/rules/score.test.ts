@@ -38,6 +38,19 @@ describe("callScore", () => {
     expect(call(...games, ...times(4, AI))).toBe("Game Opponent, two games all");
   });
 
+  it("calls the game only for the rest that won it", () => {
+    const game = after(times(4, H).map(win));
+    const next = (...outcomes: RallyOutcome[]) => callScore(after(outcomes, game), labels);
+    const fault: RallyOutcome = { kind: "fault", reason: "faultDrop" };
+    const playedAgain: RallyOutcome = { kind: "let", reason: "letHindrance" };
+    const chase: RallyOutcome = { kind: "chase", call: two, reason: "chaseLaid" };
+    expect(next()).toBe("Game Player, one game to love");
+    expect(next(fault)).toBe("Love all");
+    expect(next(playedAgain)).toBe("Love all");
+    expect(next(chase)).toBe("Love all, chase better than two (1.60 m)");
+    expect(next(fault, fault)).toBe("Fifteen–love");
+  });
+
   it("calls the set", () => {
     const set = times(24, AI);
     expect(call(...set)).toBe("Game Opponent, set Opponent, one set to love");
