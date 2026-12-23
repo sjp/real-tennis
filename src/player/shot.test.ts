@@ -1,10 +1,21 @@
 import { describe, expect, it } from "vitest";
 import { standardCourt as court } from "../court/standard.ts";
-import { IDLE } from "../input/input.ts";
+import type { Side } from "../court/types.ts";
+import { IDLE, type ShotType } from "../input/input.ts";
+import type { BallState } from "../sim/ball.ts";
 import { racketImpact } from "../sim/racket.ts";
 import { length, sub, vec, ZERO, type Vec3 } from "../sim/vec.ts";
 import { createWorld, initialState, predict } from "../sim/world.ts";
-import { heightAt, planShot, shotTarget, SHOT_STYLES, swingFor, turnLeft } from "./shot.ts";
+import {
+  aimAt,
+  heightAt,
+  planShot,
+  shotTarget,
+  SHOT_STYLES,
+  swingFor,
+  turnLeft,
+  type Swing,
+} from "./shot.ts";
 import { grade } from "./timing.ts";
 
 const world = createWorld(court);
@@ -96,6 +107,94 @@ describe("planShot", () => {
     };
     expect(speed(0.06)).toBeLessThan(speed(0));
     expect(speed(0.14)).toBeLessThan(speed(0.06));
+  });
+});
+
+describe("shots over the net and under the ceiling", () => {
+  const perfect = grade(0, false);
+  const DISTANCES = [1, 2, 4, 6, 8, 10, 12, 14];
+  const HEIGHTS = [0.2, 0.5, 0.8, 1.1, 1.5];
+
+  /** Balls coming back at a player, at every distance from the net, height and place across. */
+  function balls(end: Side): BallState[] {
+    const back = end === "service" ? -1 : 1;
+    return DISTANCES.flatMap((d) =>
+      HEIGHTS.flatMap((y) =>
+        [-3.5, -1.5, 0, 1.5, 3.5].map((x) => ({
+          position: vec(x, y, back * d),
+          velocity: vec(0, 1, back * 6),
+          spin: ZERO,
+        })),
+      ),
+    );
+  }
+
+  /** What the struck ball first touches: "over" is anything past the net but out of court. */
+  function flies(ball: BallState, swing: Swing, quality = 1): "over" | "net" | "out" | "short" {
+    const struck = racketImpact(p, ball, { ...swing, player: "a", timing: quality });
+    const { events } = predict(world, initialState(struck), 3);
+    const first = events.find((e) => e.type !== "netCrossed");
+    if (first?.type === "netHit") return "net";
+    if (first?.type === "outOfCourt") return "out";
+    return first && first.position.z * ball.position.z > 0 ? "short" : "over";
+  }
+
+  /** The stroke straight at the target, whatever is in the way. */
+  function straight(type: ShotType, ball: BallState, end: Side): Swing {
+    const style = SHOT_STYLES[type];
+    const target = shotTarget(world, type, ball.position, end, IDLE.move);
+    const fixed =
+      style.elevation === undefined
+        ? { speed: style.speed! }
+        : { elevation: (style.elevation * Math.PI) / 180 };
+    let spin = ball.spin;
+    let swing: Swing;
+    for (let i = 0; i < 2; i++) {
+      swing = swingFor(p, ball, aimAt(p, ball.position, target, spin, fixed), style.brush);
+      spin = racketImpact(p, ball, { ...swing, player: "a", timing: 1 }).spin;
+    }
+    return swing!;
+  }
+
+  function same(a: Swing, b: Swing): void {
+    expect(length(sub(a.normal, b.normal))).toBe(0);
+    expect(length(sub(a.velocity, b.velocity))).toBe(0);
+  }
+
+  const plan = (type: ShotType, ball: BallState, end: Side, timing = perfect) =>
+    planShot(world, "a", type, ball, end, IDLE.move, timing).racket;
+
+  const ENDS = ["service", "hazard"] as const;
+
+  it.each(ENDS)("gets every perfect cut and lob from the %s end over and in court", (end) => {
+    for (const type of ["cut", "lob"] as const)
+      for (const ball of balls(end)) {
+        const { x, y, z } = ball.position;
+        const what = `${type} from ${String(x)}, ${String(y)}, ${String(z)}`;
+        expect(`${what}: ${flies(ball, plan(type, ball, end))}`).toBe(`${what}: over`);
+      }
+  });
+
+  it.each(ENDS)("doesn't touch a cut or lob from the %s end that already cleared", (end) => {
+    for (const type of ["cut", "lob"] as const) {
+      const cleared = balls(end).filter((b) => flies(b, straight(type, b, end)) === "over");
+      expect(cleared.length).toBeGreaterThan(100);
+      expect(cleared.length).toBeLessThan(balls(end).length);
+      for (const ball of cleared) same(plan(type, ball, end), straight(type, ball, end));
+    }
+  });
+
+  it.each(ENDS)("leaves drives from the %s end alone, so low, close ones hit the net", (end) => {
+    for (const ball of balls(end)) same(plan("drive", ball, end), straight("drive", ball, end));
+    const low = balls(end).filter((b) => b.position.y <= 0.5 && Math.abs(b.position.z) <= 4);
+    for (const ball of low) expect(flies(ball, plan("drive", ball, end))).toBe("net");
+  });
+
+  it("still lets a badly timed cut go into the net", () => {
+    const ball = { position: vec(0, 0.2, -4), velocity: vec(0, 1, -6), spin: ZERO };
+    expect(flies(ball, plan("cut", ball, "service"))).toBe("over");
+    const late = plan("cut", ball, "service", grade(-0.16, false));
+    expect(flies(ball, late, late.timing)).toBe("net");
   });
 });
 

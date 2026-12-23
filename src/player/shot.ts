@@ -1,8 +1,20 @@
+import { netHeightAt } from "../court/collision.ts";
 import type { Side } from "../court/types.ts";
 import type { InputState, ShotType } from "../input/input.ts";
 import { flight, type BallParams, type BallState } from "../sim/ball.ts";
 import { racketImpact, standardRacket, type Racket, type RacketParams } from "../sim/racket.ts";
-import { cross, length, madd, normalize, reject, scale, sub, vec, type Vec3 } from "../sim/vec.ts";
+import {
+  cross,
+  length,
+  madd,
+  normalize,
+  reject,
+  scale,
+  sub,
+  vec,
+  ZERO,
+  type Vec3,
+} from "../sim/vec.ts";
 import type { World } from "../sim/world.ts";
 import { forwardZ } from "./movement.ts";
 import type { Timing } from "./timing.ts";
@@ -201,9 +213,52 @@ export interface ShotPlan {
   readonly racket: Racket;
 }
 
+/** A ball this close to the net or ceiling (m) counts as touching it. */
+const TOUCHING = 0.01;
+/** The room a corrected shot leaves over the net and under the ceiling (m). ⚠ verify */
+const NET_MARGIN = 0.1;
+const CEILING_MARGIN = 0.2;
+/** How far each correction moves the elevation, and how high it can go. */
+const CORRECTION = 2.5 * DEG;
+const MAX_ELEVATION = 75 * DEG;
+const MAX_CORRECTIONS = 24;
+
+/** How far away the net is along the ball's line, and how high the ball must be to pass it. */
+function netAhead(world: World, ball: BallState): { distance: number; height: number } {
+  const { position: at, velocity: v } = ball;
+  const t = -at.z / v.z;
+  return {
+    distance: Math.hypot(v.x, v.z) * t,
+    height: netHeightAt(world.court, at.x + v.x * t) + world.ball.radius,
+  };
+}
+
+/** The highest a ball gets in free flight. */
+function peak(p: BallParams, ball: BallState): number {
+  let b = ball;
+  while (b.velocity.y > 0) b = flight(p, b, 1 / 60);
+  return Math.max(ball.position.y, b.position.y);
+}
+
+/** Whether a struck ball flies into the net or the ceiling, given the room to leave. */
+function blocked(
+  world: World,
+  ball: BallState,
+  overNet: number,
+  underCeiling: number,
+): "net" | "ceiling" | null {
+  const net = netAhead(world, ball);
+  if (heightAt(world.ball, ball, net.distance) < net.height + overNet) return "net";
+  const ceiling = world.court.height - world.ball.radius;
+  return peak(world.ball, ball) > ceiling - underCeiling ? "ceiling" : null;
+}
+
 /**
- * Plans the racket for a shot at `ball`. The aimed velocity is turned off
- * line by the timing's pull; a mishit then loses pace in `racketImpact`.
+ * Plans the racket for a shot at `ball`. A cut or lob that would fly into the
+ * net or the ceiling is lifted or flattened until it clears. A drive isn't:
+ * driving a low ball close to the net is a mistake. The aimed velocity is
+ * turned off line by the timing's pull; a mishit then loses pace in
+ * `racketImpact`.
  */
 export function planShot(
   world: World,
@@ -219,13 +274,44 @@ export function planShot(
   const target = shotTarget(world, type, ball.position, end, aim);
   const fixed =
     style.elevation !== undefined ? { elevation: style.elevation * DEG } : { speed: style.speed! };
-  // The spin depends on the swing and the swing on the spin, so go round again.
   let spin = ball.spin;
-  let swing: Swing | undefined;
-  for (let i = 0; i < 2; i++) {
-    const want = turnLeft(aimAt(p, ball.position, target, spin, fixed), timing.pull);
-    swing = swingFor(p, ball, want, style.brush);
+  let swing: Swing;
+  const swingAt = (aimed: Vec3) => {
+    swing = swingFor(p, ball, turnLeft(aimed, timing.pull), style.brush);
     spin = racketImpact(p, ball, { ...swing, player, timing: 1 }).spin;
+  };
+  // The spin depends on the swing and the swing on the spin, so go round again.
+  let aimed = ZERO;
+  for (let i = 0; i < 2; i++) {
+    aimed = aimAt(p, ball.position, target, spin, fixed);
+    swingAt(aimed);
+  }
+  if (type === "cut" || type === "lob") {
+    // Judged on the line aimed for, so bad timing can still spoil the shot.
+    const flown = (): BallState => ({
+      position: ball.position,
+      velocity: aimed,
+      spin: turnLeft(spin, -timing.pull),
+    });
+    let block = blocked(world, flown(), TOUCHING, TOUCHING);
+    let elevation = Math.asin(aimed.y / length(aimed));
+    if (block === "net") {
+      // It drops on the way, so it needs more than the straight line over the net.
+      const net = netAhead(world, flown());
+      const rise = net.height + NET_MARGIN - ball.position.y;
+      elevation = Math.max(elevation, Math.atan(rise / net.distance)) + CORRECTION;
+    } else if (block === "ceiling") {
+      // Over the same distance, the climb goes roughly with the elevation's tangent.
+      const room = world.court.height - p.radius - CEILING_MARGIN - ball.position.y;
+      const climb = peak(p, flown()) - ball.position.y;
+      elevation = Math.atan((Math.tan(elevation) * room) / climb);
+    }
+    for (let i = 0; block && i < MAX_CORRECTIONS; i++) {
+      aimed = aimAt(p, ball.position, target, spin, { elevation });
+      swingAt(aimed);
+      block = blocked(world, flown(), NET_MARGIN, CEILING_MARGIN);
+      elevation = Math.min(MAX_ELEVATION, elevation + (block === "net" ? CORRECTION : -CORRECTION));
+    }
   }
   return { target, racket: { ...swing!, player, timing: timing.quality } };
 }
