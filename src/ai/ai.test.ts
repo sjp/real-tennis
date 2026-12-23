@@ -349,13 +349,14 @@ describe("serveContact", () => {
 
 /**
  * Plays AI against AI for `seconds` from the start of a match, calling `see`
- * with each player's view, input and memory every step.
+ * with each player's view, input and memory every step. The AI thinks in `mind`.
  */
 function watch(
   presets: Readonly<Record<string, AiPreset>>,
   seed: number,
   seconds: number,
   see: (view: ReturnType<typeof viewOf>, input: InputState, memory: AiMemory) => void,
+  mind = world,
 ) {
   const random = seeded(seed);
   let s = startPlay(world, config, random, labels).state;
@@ -364,7 +365,7 @@ function watch(
     const inputs: Record<string, InputState> = {};
     for (const id of ["a", "b"]) {
       const view = viewOf(s, id);
-      const r = aiInput(world, view, presets[id]!, memory[id]!, random, playerCapsule(view.me));
+      const r = aiInput(mind, view, presets[id]!, memory[id]!, random, playerCapsule(view.me));
       see(view, r.input, r.memory);
       memory = { ...memory, [id]: r.memory };
       inputs[id] = r.input;
@@ -401,14 +402,62 @@ describe("the AI's input", () => {
       let plans = 0;
       const last: Record<string, unknown> = {};
       watch(presets, seed, 40, (view, _, memory) => {
-        const plan = memory.plan;
-        if (plan === last[view.me.id]) return;
-        last[view.me.id] = plan;
-        if (plan?.swingAt == null) return;
+        const swingAt = memory.plan?.swingAt ?? null;
+        if (swingAt === last[view.me.id]) return;
+        last[view.me.id] = swingAt;
+        if (swingAt === null) return;
         plans++;
-        expect(plan.swingAt).toBeGreaterThanOrEqual(view.sim.time - 1e-9);
+        expect(swingAt).toBeGreaterThanOrEqual(view.sim.time - 1e-9);
       });
       expect(plans).toBeGreaterThan(3);
     },
   );
+});
+
+describe("weighing up strokes", () => {
+  // As many strokes to weigh up as the AI ever has.
+  const keen = { ...AI_PRESETS.hard, ambition: 1, craft: 1, boast: 0 };
+  const presets = { a: keen, b: keen };
+
+  it.each([1, 2, 3, 4])("spreads its forecasts over several steps (seed %i)", (seed) => {
+    // Each sim step looks up the grid, so this counts the work without a clock.
+    let looks = 0;
+    const counting = {
+      ...world,
+      get grid() {
+        looks++;
+        return world.grid;
+      },
+    };
+    let most = 0;
+    let forecasting = 0;
+    watch(
+      presets,
+      seed,
+      60,
+      (_, __, memory) => {
+        most = Math.max(most, looks);
+        looks = 0;
+        if (memory.plan?.choosing?.flight) forecasting++;
+      },
+      counting,
+    );
+    expect(forecasting).toBeGreaterThan(50);
+    // Planning follows the ball for up to 4 s, and again to see if it hits the
+    // body: 960 steps each. Any forecasts on top of that would be more.
+    expect(most).toBeLessThan(2 * 960);
+  });
+
+  it.each([1, 2, 3, 4])("always has its stroke ready by contact (seed %i)", (seed) => {
+    let contacts = 0;
+    watch(presets, seed, 60, ({ me, sim }, _, memory) => {
+      const { swing } = me;
+      if (!swing || swing.serve || swing.contact || !memory.plan) return;
+      if (sim.time + 2 * STEP < swing.start + SWING_TIME) return;
+      contacts++;
+      expect(memory.plan.choosing).toBeNull();
+      expect(me.shot).toBe(memory.plan.stroke.shot);
+    });
+    expect(contacts).toBeGreaterThan(3);
+  });
 });

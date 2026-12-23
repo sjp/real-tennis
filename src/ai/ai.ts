@@ -30,17 +30,23 @@ export interface AiView {
   readonly since: number;
 }
 
+/** The stroke it plays: a shot type and the move input held at contact. */
+interface Stroke {
+  readonly shot: ShotType;
+  readonly aim: InputState["move"];
+}
+
 interface Plan {
   /** Where to stand so the ball meets the racket. */
   readonly stand: FloorPoint;
   /** When to press swing, or null to let the ball go. */
   readonly swingAt: number | null;
-  readonly shot: ShotType;
-  /** The move input held at contact. */
-  readonly aim: InputState["move"];
+  readonly stroke: Stroke;
+  /** What it's still weighing up, before `stroke` is its choice. */
+  readonly choosing: Choosing | null;
   /**
-   * When the ball it plays was struck, if it has chosen its stroke: it
-   * keeps that choice while it replans for the same ball.
+   * When the ball it plays was struck, if it has a stroke for it: it keeps
+   * that choice, or goes on making it, while it replans for the same ball.
    */
   readonly chosenFor: number | null;
 }
@@ -283,12 +289,6 @@ function standFor(at: Vec3, end: Side, backhand: boolean): FloorPoint {
   return { x: at.x - o.x, z: at.z - o.z };
 }
 
-/** The stroke it plays: a shot type and the move input held at contact. */
-interface Stroke {
-  readonly shot: ShotType;
-  readonly aim: InputState["move"];
-}
-
 /** How long a forecast follows the struck ball. */
 const FORECAST = 3;
 const FORECAST_STEPS = Math.round(FORECAST / STEP);
@@ -296,45 +296,100 @@ const FORECAST_STEPS = Math.round(FORECAST / STEP);
 const CLEAN = grade(0, false);
 
 /**
- * What the rules engine says happens if `me` strikes the ball in `at` cleanly
- * with `stroke`, and nobody touches it after: the rest as it stands at contact
- * is `rest`. Null if it isn't decided within FORECAST.
+ * Steps of a struck ball's flight forecast in one step of play. A stroke is at
+ * least SWING_TIME away when it's planned, 60 steps, and each forecast takes
+ * at most three: one to plan the shot and two to fly it. So there's time for
+ * 19, more than twice as many as `strokesToTry` ever gives.
  */
-function forecast(
-  world: World,
-  me: Athlete,
-  at: SimState,
-  rest: RallyState,
-  stroke: Stroke,
-): RallyOutcome | null {
-  const racket = planShot(world, me.id, stroke.shot, at.ball, me.end, stroke.aim, CLEAN).racket;
-  const struck = hit(world.ball, at, racket);
-  let r = rest;
-  for (const e of struck.events) r = rally(r, e).state;
-  let s = struck.state;
-  for (let i = 0; i < FORECAST_STEPS && !r.outcome && s.captured === null && !s.asleep; i++) {
-    const next = step(world, s);
-    s = next.state;
-    for (const e of next.events) r = rally(r, e).state;
-  }
-  return r.outcome;
+const FORECAST_SLICE = FORECAST_STEPS / 2;
+
+/** Strokes to weigh up together. */
+interface Option {
+  readonly strokes: readonly Stroke[];
+  /** Only worth playing if its forecast wins the rest; or else the next option. */
+  readonly toWin: boolean;
 }
 
-/** The stroke of `strokes` whose forecast is worth most to it, with that worth. */
-function bestStroke(
-  world: World,
-  me: Athlete,
-  at: SimState,
-  rest: RallyState,
-  strokes: readonly Stroke[],
-): { readonly stroke: Stroke; readonly value: number } {
-  let best = { stroke: strokes[0]!, value: -1 };
-  for (const stroke of strokes) {
-    const value = outcomeValue(world, forecast(world, me, at, rest, stroke), me.id, me.end);
-    if (value > best.value) best = { stroke, value };
-    if (value === 1) break;
+/** A forecast part way through: the ball as struck, and the rest so far. */
+interface Flight {
+  readonly sim: SimState;
+  readonly rest: RallyState;
+  readonly steps: number;
+}
+
+/**
+ * A stroke being chosen, a little each step: all the forecasts at once would
+ * take longer than a frame (251).
+ */
+interface Choosing {
+  readonly me: Athlete;
+  /** The ball and the rest at contact, before the stroke. */
+  readonly at: SimState;
+  readonly rest: RallyState;
+  /** What's left to weigh up, from stroke `next` of the first. */
+  readonly options: readonly Option[];
+  readonly next: number;
+  readonly best: { readonly stroke: Stroke; readonly value: number } | null;
+  /** The forecast for stroke `next`, once it's begun. */
+  readonly flight: Flight | null;
+  /** How far its aim will be off. */
+  readonly spread: InputState["move"];
+}
+
+/** The stroke as it comes off its hand: the aim off by `spread`. */
+function aimed({ shot, aim }: Stroke, spread: InputState["move"]): Stroke {
+  return { shot, aim: clampMove(aim.x + spread.x, aim.y + spread.y) };
+}
+
+/** The ball just after `me` strikes it in `at` cleanly with `stroke`. */
+function begin(world: World, { me, at, rest }: Choosing, stroke: Stroke): Flight {
+  const racket = planShot(world, me.id, stroke.shot, at.ball, me.end, stroke.aim, CLEAN).racket;
+  const struck = hit(world.ball, at, racket);
+  return {
+    sim: struck.state,
+    rest: struck.events.reduce((r, e) => rally(r, e).state, rest),
+    steps: 0,
+  };
+}
+
+/** Flies the ball on by up to FORECAST_SLICE, with nobody touching it. */
+function fly(world: World, flight: Flight): { readonly flight: Flight; readonly done: boolean } {
+  let { sim, rest, steps } = flight;
+  const over = () =>
+    steps >= FORECAST_STEPS || rest.outcome !== null || sim.captured !== null || sim.asleep;
+  for (let i = 0; i < FORECAST_SLICE && !over(); i++) {
+    const next = step(world, sim);
+    sim = next.state;
+    for (const e of next.events) rest = rally(rest, e).state;
+    steps++;
   }
-  return best;
+  return { flight: { sim, rest, steps }, done: over() };
+}
+
+/**
+ * Goes on choosing the plan's stroke, by one shot planned or one slice of its
+ * flight. The best stroke is the one whose forecast is worth most: what the
+ * rules engine says happens if it's struck cleanly and nobody touches it after.
+ */
+function choose(world: World, plan: Plan): Plan {
+  const c = plan.choosing;
+  if (!c) return plan;
+  const { strokes, toWin } = c.options[0]!;
+  const stroke = strokes[c.next]!;
+  const chosen = (s: Stroke): Plan => ({ ...plan, stroke: aimed(s, c.spread), choosing: null });
+  // Nothing to compare it with.
+  if (!toWin && strokes.length === 1) return chosen(stroke);
+  if (!c.flight) return { ...plan, choosing: { ...c, flight: begin(world, c, stroke) } };
+  const { flight, done } = fly(world, c.flight);
+  if (!done) return { ...plan, choosing: { ...c, flight } };
+  const value = outcomeValue(world, flight.rest.outcome, c.me.id, c.me.end);
+  const best = !c.best || value > c.best.value ? { stroke, value } : c.best;
+  if (value === 1) return chosen(stroke);
+  if (c.next + 1 < strokes.length)
+    return { ...plan, choosing: { ...c, next: c.next + 1, best, flight: null } };
+  if (!toWin) return chosen(best.stroke);
+  const options = c.options.slice(1);
+  return { ...plan, choosing: { ...c, options, next: 0, best: null, flight: null } };
 }
 
 /** Every combination of a shot with aims across (`xs`) and along (`ys`) the court. */
@@ -346,7 +401,7 @@ function strokesOf(shot: ShotType, xs: readonly number[], ys: readonly number[])
  * Strokes that can win outright through an opening on the far side, for each
  * end: lobs into the Dedans from the hazard end, and into the Grille or the
  * Winning Gallery from the service end. Searched offline over contacts across
- * each end; which, if any, works from here is up to `forecast`. ⚠ verify
+ * each end; which, if any, works from here is up to its forecast. ⚠ verify
  */
 const OPENINGS: Readonly<Record<Side, readonly Stroke[]>> = {
   hazard: strokesOf("lob", [0, 0.5, -0.5], [0.2, 0.05]),
@@ -369,45 +424,46 @@ const BEAT_CHASE: Readonly<Record<Side, readonly number[]>> = {
   service: [-0.2, 0.3, 0.8],
 };
 
-function chooseShot(
-  world: World,
+/**
+ * The strokes to weigh up, best kind first. The last option doesn't have to
+ * win, so there's always a stroke.
+ */
+function strokesToTry(
   me: Athlete,
-  at: SimState,
   rest: RallyState,
   preset: AiPreset,
   random: () => number,
-): Stroke {
+): readonly Option[] {
+  const options: Option[] = [];
   const chase = rest.setup.playingFor;
   const attacking = chase !== null && chase.mark.side !== me.end;
   if (chase !== null && random() < preset.craft) {
     const x = (random() - 0.5) * 1.2;
     // Defending: a Fall anywhere on the attacker's side wins (Law 9.3(b)),
     // so a safe cut, not too deep.
-    if (!attacking) return { shot: "cut", aim: { x, y: random() * 0.4 - 0.1 } };
+    if (!attacking)
+      return [{ strokes: strokesOf("cut", [x], [random() * 0.4 - 0.1]), toWin: false }];
     // Attacking: whichever stroke its forecast says beats the chase.
-    const best = bestStroke(world, me, at, rest, strokesOf("cut", [x], BEAT_CHASE[me.end]));
-    if (best.value === 1) return best.stroke;
+    options.push({ strokes: strokesOf("cut", [x], BEAT_CHASE[me.end]), toWin: true });
   }
   // Going for an opening, when one of the strokes for it would go in from here.
-  if (!attacking && random() < preset.ambition) {
-    const best = bestStroke(world, me, at, rest, OPENINGS[me.end]);
-    if (best.value === 1) return best.stroke;
-  }
+  if (!attacking && random() < preset.ambition)
+    options.push({ strokes: OPENINGS[me.end], toWin: true });
   // A boast now and then, from close to the net.
   const near = Math.abs(me.motion.position.z) < BOAST_RANGE;
-  if (near && random() < preset.boast) return { shot: "boast", aim: { x: 0, y: 0 } };
+  if (near && random() < preset.boast)
+    return [...options, { strokes: strokesOf("boast", [0], [0]), toWin: false }];
   // From the hazard end, a cut that dies near the Dedans wall: a short chase,
   // hard to beat when they change ends.
   if (!attacking && me.end === "hazard" && random() < preset.craft) {
     const x = (random() - 0.5) * 1.2;
-    return bestStroke(world, me, at, rest, strokesOf("cut", [x], SHORT_CHASE)).stroke;
+    return [...options, { strokes: strokesOf("cut", [x], SHORT_CHASE), toWin: false }];
   }
   // A safe cut deep to the far end: a good chase, beyond the Service Line,
   // or better than the chase being played for.
-  return {
-    shot: "cut",
-    aim: { x: (random() - 0.5) * 1.2, y: attacking ? 1 : 0.4 + random() * 0.6 },
-  };
+  const x = (random() - 0.5) * 1.2;
+  const y = attacking ? 1 : 0.4 + random() * 0.6;
+  return [...options, { strokes: strokesOf("cut", [x], [y]), toWin: false }];
 }
 
 /**
@@ -543,7 +599,8 @@ function makePlan(
   if (target === null || (judged && leave > preset.keep)) {
     // Keep out of its way: the ball touching a player loses the rest.
     const stand = clearSpot(world, me, path, states, capsule, preset.speed, target ? pos : base);
-    return { stand, swingAt: null, shot: me.shot, aim: { x: 0, y: 0 }, chosenFor: null };
+    const stroke = { shot: me.shot, aim: IDLE.move };
+    return { stand, swingAt: null, stroke, choosing: null, chosenFor: null };
   }
 
   // Misjudging the flight: more so the further ahead it is.
@@ -559,29 +616,27 @@ function makePlan(
   const there = run.findIndex((q) => Math.hypot(q.x - stand.x, q.z - stand.z) <= ARRIVE);
   const hurry = ((there < 0 ? run.length : there) * SAMPLE * STEP) / ahead;
   const struck = sim.lastHitTime;
-  const chosen =
-    previous?.chosenFor === struck
-      ? previous
-      : aimed(
-          chooseShot(world, me, states[target.i]!, target.rest, preset, random),
-          preset,
-          random,
-        );
+  const kept = previous?.chosenFor === struck ? previous : null;
+  // Every random number is drawn now, in this order, however long it takes to
+  // choose the stroke.
+  const choosing: Choosing | null = kept
+    ? kept.choosing
+    : {
+        me,
+        at: states[target.i]!,
+        rest: target.rest,
+        options: strokesToTry(me, target.rest, preset, random),
+        next: 0,
+        best: null,
+        flight: null,
+        spread: { x: gaussian(random) * preset.aim, y: gaussian(random) * preset.aim },
+      };
   return {
     stand,
     swingAt: target.t - SWING_TIME + gaussian(random) * preset.timing * (1 + 2 * hurry),
-    shot: chosen.shot,
-    aim: chosen.aim,
+    stroke: kept?.stroke ?? { shot: me.shot, aim: IDLE.move },
+    choosing,
     chosenFor: struck,
-  };
-}
-
-/** The stroke as it comes off its hand: the aim spread by its precision. */
-function aimed(stroke: Stroke, preset: AiPreset, random: () => number): Stroke {
-  const { x, y } = stroke.aim;
-  return {
-    shot: stroke.shot,
-    aim: clampMove(x + gaussian(random) * preset.aim, y + gaussian(random) * preset.aim),
   };
 }
 
@@ -613,8 +668,11 @@ export function aiInput(
       plan = {
         stand: me.motion.position,
         swingAt: contact - SWING_TIME + gaussian(random) * preset.timing * 0.5,
-        shot: me.shot,
-        aim: clampMove(gaussian(random) * preset.aim, gaussian(random) * preset.aim),
+        stroke: {
+          shot: me.shot,
+          aim: clampMove(gaussian(random) * preset.aim, gaussian(random) * preset.aim),
+        },
+        choosing: null,
         chosenFor: null,
       };
     }
@@ -628,24 +686,22 @@ export function aiInput(
   if (seen !== m.seen) m = { ...m, seen, lookAt: now + preset.reaction };
   const coming = r.striker !== null && r.striker !== me.id && sim.live && !sim.asleep;
   if (!coming) {
-    const plan = {
-      stand: basePosition(world, me.end, r),
-      swingAt: null,
-      shot: me.shot,
-      aim: IDLE.move,
-    };
-    return { input: runTo(me, plan.stand, preset.speed), memory: { ...m, plan: null } };
+    const base = basePosition(world, me.end, r);
+    return { input: runTo(me, base, preset.speed), memory: { ...m, plan: null } };
   }
   // Once swinging, it sees the stroke through.
   const swinging = me.swing !== null && !me.swing.contact;
   if (!swinging && now >= m.lookAt && m.planned !== m.seen) {
     const plan = makePlan(world, view, preset, random, capsule, m.plan);
-    const select = plan.swingAt !== null ? SHOT_TYPES.indexOf(plan.shot) + 1 : null;
     m = { ...m, plan, planned: m.seen };
-    return { input: { ...runFor(me, plan.stand, preset.speed), select }, memory: m };
+    return { input: runFor(me, plan.stand, preset.speed), memory: m };
   }
   if (!m.plan) return { input: IDLE, memory: m };
-  return { input: strike(me, m.plan, now, preset.speed), memory: m };
+  const plan = choose(world, m.plan);
+  if (plan !== m.plan) m = { ...m, plan };
+  const { shot } = plan.stroke;
+  const select = plan.choosing || shot === me.shot ? null : SHOT_TYPES.indexOf(shot) + 1;
+  return { input: { ...strike(me, plan, now, preset.speed), select }, memory: m };
 }
 
 /** Runs to the plan's spot, swings on time, and holds the aim through contact. */
@@ -653,7 +709,7 @@ function strike(me: Athlete, plan: Plan, now: number, speed = 1): InputState {
   if (me.swing && !me.swing.contact) {
     const contact = me.swing.start + SWING_TIME;
     // The aim is the move input at contact.
-    if (now + 2 * STEP >= contact) return { ...IDLE, move: plan.aim };
+    if (now + 2 * STEP >= contact) return { ...IDLE, move: plan.stroke.aim };
     return me.serve !== null ? IDLE : runFor(me, plan.stand, speed);
   }
   if (plan.swingAt !== null && !me.swing && now >= plan.swingAt && now < plan.swingAt + 0.1)
