@@ -1,16 +1,24 @@
 import { memo, useState } from "react";
 import { aiInput, FRESH, type AiMemory } from "../ai/ai.ts";
 import { AI_PRESETS, type AiLevel } from "../ai/presets.ts";
-import { athleteOf, CALL_PAUSE, playStep, startPlay, type PlayState } from "../game/play.ts";
+import {
+  athleteOf,
+  CALL_PAUSE,
+  playFrom,
+  playStep,
+  startPlay,
+  type PlayState,
+} from "../game/play.ts";
 import { restResult, type RestResult } from "../game/result.ts";
 import { playerCapsule, type Athlete } from "../game/player.ts";
 import { OPPONENT_ID, PLAYER_ID } from "../game/ids.ts";
 import { touch as createTouch, type Touch } from "../input/touch.ts";
 import { useCompact, useTouchShown } from "./inputMode.ts";
-import type { MatchConfig } from "../rules/match.ts";
 import { settings, useSettings, type MatchSetup as Setup } from "./settings.ts";
 import { callScore, type Labels } from "../rules/score.ts";
 import type { MatchState } from "../rules/match.ts";
+import type { TeachingEvent } from "../rules/teaching.ts";
+import { matchConfig, newMatch, savedMatch, type SavedMatch } from "./savedMatch.ts";
 import { EXPLANATIONS } from "../teach/content.ts";
 import {
   createExplainStore,
@@ -122,6 +130,7 @@ const Loop = memo(function Loop({
   blend,
   skip,
   announcer,
+  keep,
 }: {
   game: Store;
   pad: Touch;
@@ -135,6 +144,8 @@ const Loop = memo(function Loop({
   /** The result modal was dismissed: end the Marker's pause now. */
   skip: Skip;
   announcer: Announcer;
+  /** Saves the match as it stands after a rest, `match`, or forgets it once it's won. */
+  keep: (match: MatchState, rests: readonly Rest[]) => void;
 }) {
   const ball = useStepLoop({
     pad,
@@ -169,10 +180,11 @@ const Loop = memo(function Loop({
       );
       const strokes = struck + strokesIn(before, r.events);
       const rest = decided(before, r.state, strokes);
+      const played = rest ? [...rests, rest] : rests;
       game.set({
         play: r.state,
         memory: ai.memory,
-        rests: rest ? [...rests, rest] : rests,
+        rests: played,
         strokes: rest ? 0 : strokes,
       });
       hear(r.events, length(before.sim.ball.velocity), (p) => athleteOf(before, p).shot);
@@ -188,6 +200,8 @@ const Loop = memo(function Loop({
       if (rest) {
         const result = restResult(r.state.match, rest.outcome, r.calls, LABELS);
         hud.set({ result });
+        // Now, not after the Marker's pause: closing the page can't undo a rest.
+        keep(result.match, played);
         // The result modal's words, and the Marker's call of the score (213).
         announcer.say(
           // Not "Chase laid. Chase laid: Worse than Two".
@@ -315,18 +329,20 @@ function sceneViews(
   };
 }
 
-function MatchGame({ setup, onQuit }: { setup: Setup; onQuit: () => void }) {
-  const [start] = useState(() => {
-    const config: MatchConfig = {
-      players: [PLAYER_ID, OPPONENT_ID],
-      sets: setup.sets,
-      suddenDeath: setup.suddenDeath,
-    };
-    return startPlay(world, config, Math.random, LABELS);
-  });
+/** A match to play: a new one with the toss's call, or one to carry on with. */
+interface Start {
+  readonly from: SavedMatch;
+  readonly calls: readonly TeachingEvent[];
+}
+
+function MatchGame({ start, onQuit }: { start: Start; onQuit: () => void }) {
+  const { setup, match, rests } = start.from;
   const [game] = useState(() =>
-    createStore<Game>({ play: start.state, memory: FRESH, rests: [], strokes: 0 }),
+    createStore<Game>({ play: playFrom(world, match), memory: FRESH, rests, strokes: 0 }),
   );
+  const [keep] = useState(() => (match: MatchState, rests: readonly Rest[]) => {
+    savedMatch.set(match.winner === null ? { ...start.from, match, rests } : null);
+  });
   const [explain] = useState(() => {
     const store = createExplainStore();
     explainCalls(store, start.calls, true);
@@ -343,15 +359,15 @@ function MatchGame({ setup, onQuit }: { setup: Setup; onQuit: () => void }) {
   const feature = ex.showing && EXPLANATIONS[ex.showing].feature;
   const [hud] = useState(() =>
     createHud<Hud>({
-      match: start.state.match,
-      call: callScore(start.state.match, LABELS),
+      match,
+      call: callScore(match, LABELS),
       result: null,
       choice: choice(human(game)),
       last: null,
       calls: start.calls.map((c) => `${c.message} (Law ${c.law})`),
       event: null,
       over: false,
-      ...chasesOf(start.state.match),
+      ...chasesOf(match),
     }),
   );
   const over = useHud(hud, (h) => h.over);
@@ -385,6 +401,7 @@ function MatchGame({ setup, onQuit }: { setup: Setup; onQuit: () => void }) {
           blend={blend}
           skip={skip}
           announcer={announcer}
+          keep={keep}
         />
         <HudChases hud={hud} />
       </PlayScene>
@@ -421,7 +438,37 @@ function MatchGame({ setup, onQuit }: { setup: Setup; onQuit: () => void }) {
 
 const LEVELS: readonly AiLevel[] = ["easy", "medium", "hard"];
 
-function StartPanel({ onStart }: { onStart: (s: Setup) => void }) {
+/** A new match, in place of any unfinished one. */
+function toss(setup: Setup): Start {
+  const { state, calls } = startPlay(world, matchConfig(setup), Math.random, LABELS);
+  const from = newMatch(setup, state.match.server);
+  savedMatch.set(from);
+  return { from, calls };
+}
+
+/** The unfinished match on the start panel: its setup and score, and a way back into it. */
+function CarryOn({ saved, onCarryOn }: { saved: SavedMatch; onCarryOn: () => void }) {
+  const { setup, match } = saved;
+  return (
+    <div style={{ borderBottom: "1px solid #555", paddingBottom: 12, marginBottom: 12 }}>
+      <div>
+        Unfinished match: {setup.level},{" "}
+        {setup.sets === 1 ? "1 set" : `best of ${String(setup.sets)} sets`}
+        {setup.suddenDeath && ", sudden death"}
+      </div>
+      <Scoreboard match={match} sides={SIDES} />
+      <div style={{ color: "#ffffff", margin: "4px 0 8px" }}>
+        {callScore(match, LABELS)}
+        {match.faults === 1 && ". Second service"}
+      </div>
+      <button onClick={onCarryOn}>Carry on</button>
+      <span style={{ color: "#999", marginLeft: 12 }}>A new match replaces this one.</span>
+    </div>
+  );
+}
+
+function StartPanel({ onStart }: { onStart: (s: Start) => void }) {
+  const saved = savedMatch.get();
   const setup = useSettings().match;
   const setSetup = (match: Setup) => {
     settings.set({ match });
@@ -437,6 +484,14 @@ function StartPanel({ onStart }: { onStart: (s: Setup) => void }) {
     <div style={{ position: "fixed", inset: 0, background: "#101418" }}>
       <div style={centred}>
         <div style={{ fontSize: 18, marginBottom: 8 }}>Real tennis: a match</div>
+        {saved && (
+          <CarryOn
+            saved={saved}
+            onCarryOn={() => {
+              onStart({ from: saved, calls: [] });
+            }}
+          />
+        )}
         <div style={row}>
           Opponent:
           {LEVELS.map((level) => (
@@ -481,7 +536,7 @@ function StartPanel({ onStart }: { onStart: (s: Setup) => void }) {
         </div>
         <button
           onClick={() => {
-            onStart(setup);
+            onStart(toss(setup));
           }}
         >
           Toss for service and play
@@ -496,19 +551,19 @@ function StartPanel({ onStart }: { onStart: (s: Setup) => void }) {
 
 /** A singles match against the AI (060). */
 export function Match() {
-  const [setup, setSetup] = useState<Setup | null>(null);
+  const [start, setStart] = useState<Start | null>(null);
   // One canvas for every match: the start panel covers it (212).
   return (
     <PlayStage>
-      {setup ? (
+      {start ? (
         <MatchGame
-          setup={setup}
+          start={start}
           onQuit={() => {
-            setSetup(null);
+            setStart(null);
           }}
         />
       ) : (
-        <StartPanel onStart={setSetup} />
+        <StartPanel onStart={setStart} />
       )}
     </PlayStage>
   );

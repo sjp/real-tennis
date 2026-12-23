@@ -18,6 +18,7 @@ Pick a mode from the menu:
 - **Learn**: guided lessons, one rule at a time.
 - **Practice**: on your own, with a ball machine.
 - **Match**: singles against the computer (Easy, Medium or Hard; 1, 3 or 5 sets).
+  An unfinished match is kept in the browser, to carry on with later.
 - **Rules**: the Laws, explained with the court.
 - **Settings**: sound, controls, hit assist, auto-hit and progress.
 
