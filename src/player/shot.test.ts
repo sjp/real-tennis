@@ -2,12 +2,15 @@ import { describe, expect, it } from "vitest";
 import { standardCourt as court } from "../court/standard.ts";
 import type { Side } from "../court/types.ts";
 import { IDLE, type ShotType } from "../input/input.ts";
+import { rally, startRally, type RallyOutcome, type RallyState } from "../rules/rally.ts";
 import type { BallState } from "../sim/ball.ts";
-import { racketImpact } from "../sim/racket.ts";
+import type { SimEvent } from "../sim/events.ts";
+import { hit, racketImpact } from "../sim/racket.ts";
 import { length, sub, vec, ZERO, type Vec3 } from "../sim/vec.ts";
 import { createWorld, initialState, predict } from "../sim/world.ts";
 import {
   aimAt,
+  boastSpots,
   heightAt,
   planShot,
   shotTarget,
@@ -61,11 +64,12 @@ describe("planShot", () => {
     expect(plan.target.z).toBeGreaterThan(hl - 4);
   });
 
-  it("sends a boast off the nearer side wall first", () => {
-    const plan = planShot(world, "a", "boast", incoming, "service", IDLE.move, perfect);
-    const struck = racketImpact(p, incoming, plan.racket);
+  it("sends a boast off a side wall first", () => {
+    const ball = { ...incoming, position: vec(-1, 0.9, -9) };
+    const plan = planShot(world, "a", "boast", ball, "service", IDLE.move, perfect);
+    const struck = racketImpact(p, ball, plan.racket);
     const { events } = predict(world, initialState(struck), 4);
-    expect(events[0]).toMatchObject({ type: "wallHit", surface: "sideWall" });
+    expect(events[0]).toMatchObject({ type: "wallHit", surface: "mainWall" });
   });
 
   it("aims shorter, deeper and sideways with the move input", () => {
@@ -140,9 +144,9 @@ describe("shots over the net and under the ceiling", () => {
   }
 
   /** The stroke straight at the target, whatever is in the way. */
-  function straight(type: ShotType, ball: BallState, end: Side): Swing {
+  function straight(type: Exclude<ShotType, "boast">, ball: BallState, end: Side): Swing {
     const style = SHOT_STYLES[type];
-    const target = shotTarget(world, type, ball.position, end, IDLE.move);
+    const target = shotTarget(world, type, end, IDLE.move);
     const fixed =
       style.elevation === undefined
         ? { speed: style.speed! }
@@ -248,13 +252,12 @@ describe("SHOT_STYLES", () => {
 });
 
 describe("shotTarget", () => {
-  const from = vec(1, 1, -8);
   const target = (
     type: Parameters<typeof shotTarget>[1],
     x = 0,
     y = 0,
     end: "service" | "hazard" = "service",
-  ) => shotTarget(world, type, end === "service" ? from : vec(1, 1, 8), end, { x, y });
+  ) => shotTarget(world, type, end, { x, y });
 
   it.each(["drive", "cut", "lob"] as const)(
     "aims a %s on the floor its depth short of the far end wall",
@@ -280,19 +283,105 @@ describe("shotTarget", () => {
 
   it("keeps the target half a metre inside the walls, and past the net", () => {
     expect(target("lob", 0, 1).z).toBeCloseTo(hl - 0.5);
-    const wide = shotTarget(world, "cut", from, "service", { x: -10, y: 0 });
+    const wide = shotTarget(world, "cut", "service", { x: -10, y: 0 });
     expect(wide.x).toBeCloseTo(hw - 0.5);
-    const short = shotTarget(world, "cut", from, "service", { x: 0, y: -10 });
+    const short = shotTarget(world, "cut", "service", { x: 0, y: -10 });
     expect(short.z).toBe(1);
   });
+});
 
-  it("sends a boast at the nearer side wall, ahead of the striker", () => {
-    const left = shotTarget(world, "boast", vec(-2, 1, -8), "service", { x: 0, y: 0 });
-    expect(left).toEqual(vec(-hw, 0.9, -4));
-    const right = shotTarget(world, "boast", vec(2, 1, -8), "service", { x: 0, y: 1 });
-    expect(right).toEqual(vec(hw, 0.9, -2.5));
-    // Never behind the striker, even aimed short near the net.
-    const near = shotTarget(world, "boast", vec(2, 1, -1), "service", { x: 0, y: -1 });
-    expect(near.z).toBeCloseTo(-0.5);
+describe("boastSpots", () => {
+  const spots = (from: Vec3, y = 0, end: Side = "service") =>
+    boastSpots(world, from, end, { x: 0, y });
+
+  it("tries the Main Wall half way to the net, then towards the net", () => {
+    expect(spots(vec(-2, 1, -4))).toEqual([
+      { x: -hw, z: -2 },
+      { x: -hw, z: -1.5 },
+      { x: -hw, z: -1 },
+      { x: -hw, z: -0.5 },
+    ]);
+  });
+
+  it("tries the Side Wall first from that half, also closer to the striker", () => {
+    expect(spots(vec(2, 1, -8), 1).slice(0, 4)).toEqual([
+      { x: hw, z: -2.5 },
+      { x: hw, z: -5.25 },
+      { x: -hw, z: -2.5 },
+      { x: -hw, z: -2 },
+    ]);
+    expect(spots(vec(2, 1, 8), 0, "hazard")[0]).toEqual({ x: hw, z: 4 });
+  });
+
+  it("stays ahead of the striker and short of the net", () => {
+    // Even aimed short or deep near the net.
+    expect(spots(vec(2, 1, -1), -1)[0]!.z).toBeCloseTo(-0.5);
+    expect(spots(vec(2, 1, -2), 1)[0]!.z).toBeCloseTo(-0.5);
+  });
+});
+
+describe("boasts", () => {
+  const perfect = grade(0, false);
+
+  interface Played {
+    readonly crossed: boolean;
+    readonly outcome: RallyOutcome | null;
+    readonly first: SimEvent;
+  }
+
+  /** Plays a boast through the sim and the rules, with nobody to return it. */
+  function play(ball: BallState, end: Side, aim = IDLE.move): Played {
+    const me = end === "service" ? "a" : "b";
+    const { racket } = planShot(world, me, "boast", ball, end, aim, perfect);
+    const struck = hit(p, initialState(ball), racket);
+    const { events } = predict(world, struck.state, 4);
+    // The ball came from the other player, and has dropped on this side.
+    const setup = { court, server: "a", receiver: "b", playingFor: null };
+    let rest: RallyState = { ...startRally(setup, me === "a" ? "b" : "a"), drop: end };
+    let crossed = false;
+    for (const e of [...struck.events, ...events]) {
+      rest = rally(rest, e).state;
+      if (rest.outcome) break;
+      crossed ||= rest.crossed;
+    }
+    return { crossed, outcome: rest.outcome, first: events[0]! };
+  }
+
+  const ball = (x: number, y: number, z: number): BallState => ({
+    position: vec(x, y, z),
+    velocity: vec(0, 1, Math.sign(z) * 6),
+    spin: ZERO,
+  });
+
+  it.each(["service", "hazard"] as const)("get over the net from all over the %s end", (end) => {
+    const back = end === "service" ? -1 : 1;
+    for (const y of [0, -1, 1])
+      for (const d of [2, 4, 6, 8, 10, 12])
+        for (const h of [0.5, 1, 1.5])
+          for (const x of [-3.5, -1.5, 0, 1.5, 3.5]) {
+            const { crossed, outcome, first } = play(ball(x, h, back * d), end, { x: 0, y });
+            const what = `aim ${String(y)} from ${String(x)}, ${String(h)}, ${String(d)}`;
+            // It lays a chase or wins outright, but never loses the rest.
+            const other = end === "service" ? "b" : "a";
+            const lost = outcome?.kind === "point" && outcome.winner === other;
+            const result = `${first.type}, ${crossed && !lost ? "over" : "lost"}`;
+            expect(`${what}: ${result}`).toBe(`${what}: wallHit, over`);
+          }
+  });
+
+  it("go off the nearer wall, or the Main Wall where the Side Wall can't work", () => {
+    const wall = (b: BallState) => play(b, "service").first.surface;
+    expect(wall(ball(-3, 1, -8))).toBe("mainWall");
+    // Low and close to the Side Wall, it can rise from below the galleries.
+    expect(wall(ball(3.5, 0.3, -4))).toBe("sideWall");
+    // Any higher and it would be in a gallery or the net.
+    expect(wall(ball(4, 1.2, -4))).toBe("mainWall");
+  });
+
+  it("report the point on the wall they are aimed at", () => {
+    const from = ball(1, 0.9, -8);
+    const { target } = planShot(world, "a", "boast", from, "service", IDLE.move, perfect);
+    const { position } = play(from, "service").first;
+    expect(length(sub(position, target))).toBeLessThan(0.2);
   });
 });

@@ -1,7 +1,8 @@
 import { netHeightAt } from "../court/collision.ts";
-import type { Side } from "../court/types.ts";
+import type { FloorPoint, Side } from "../court/types.ts";
 import type { InputState, ShotType } from "../input/input.ts";
 import { flight, type BallParams, type BallState } from "../sim/ball.ts";
+import { collide } from "../sim/contact.ts";
 import { racketImpact, standardRacket, type Racket, type RacketParams } from "../sim/racket.ts";
 import {
   cross,
@@ -149,7 +150,7 @@ export function aimAt(
 }
 
 interface ShotStyle {
-  /** Fixed speed (m/s), or fixed elevation (degrees) with the speed found. */
+  /** Fixed speed (m/s), or fixed elevation (degrees) with the speed found. A boast can go faster. */
   readonly speed?: number;
   readonly elevation?: number;
   readonly brush: number;
@@ -169,18 +170,14 @@ export const SHOT_STYLES: Record<ShotType, ShotStyle> = {
 const AIM_SIDEWAYS = 3.5;
 const AIM_DEEPER = 1.5;
 const AIM_SHORTER = 8;
-/** Boasts strike the side wall at this height, below the galleries. */
-const BOAST_HEIGHT = 0.9;
 
 /**
- * Where a shot is aimed. Floor shots land on the far side of the net; a
- * boast goes off the nearer side wall first. `aim` is the camera-relative
- * move input held at contact.
+ * Where on the far floor a shot is aimed; for boasts, see `boastSpots`. `aim`
+ * is the camera-relative move input held at contact.
  */
 export function shotTarget(
   world: World,
-  type: ShotType,
-  from: Vec3,
+  type: Exclude<ShotType, "boast">,
   end: Side,
   aim: InputState["move"],
 ): Vec3 {
@@ -191,12 +188,6 @@ export function shotTarget(
   const r = world.ball.radius;
   // The striker's right is -x when facing +z.
   const right = -f;
-  if (type === "boast") {
-    const wall = from.x < 0 ? -hw : hw;
-    // Off the wall ahead of the striker, half way to the net.
-    const ahead = Math.max(1, Math.abs(from.z) / 2) + aim.y * 1.5;
-    return vec(wall, BOAST_HEIGHT, from.z + f * Math.max(0.5, ahead));
-  }
   const style = SHOT_STYLES[type];
   const depth = style.depth - aim.y * (aim.y > 0 ? AIM_DEEPER : AIM_SHORTER);
   const x = aim.x * right * AIM_SIDEWAYS;
@@ -207,7 +198,130 @@ export function shotTarget(
   );
 }
 
+/** How far towards the net each next try at a boast moves, and where the last can be (m). */
+const BOAST_FORWARD = 0.5;
+const BOAST_LAST = 0.5;
+
+/**
+ * Where along the walls to try a boast, best first: the wall nearer the ball,
+ * ahead of the striker and half way to the net. Off the Side Wall it has to
+ * stay below the galleries and still rise over the net, which is easier close
+ * to the striker, so that's next, then the Main Wall. Last, it moves along the
+ * Main Wall towards the net.
+ */
+export function boastSpots(
+  world: World,
+  from: Vec3,
+  end: Side,
+  aim: InputState["move"],
+): readonly FloorPoint[] {
+  const hw = world.court.floor.width / 2;
+  const f = forwardZ(end);
+  const toNet = Math.abs(from.z);
+  const ahead = Math.min(Math.max(1, toNet / 2) + aim.y * 1.5, toNet - BOAST_LAST);
+  const z = from.z + f * Math.max(0.5, ahead);
+  const spots: FloorPoint[] = [];
+  if (from.x >= 0) spots.push({ x: hw, z }, { x: hw, z: (from.z + z) / 2 });
+  spots.push({ x: -hw, z });
+  for (let d = -f * z - BOAST_FORWARD; d >= BOAST_LAST; d -= BOAST_FORWARD)
+    spots.push({ x: -hw, z: -f * d });
+  return spots;
+}
+
+/** How high the wall at `at` goes before an opening, the bandeau or the Out of Court Line. */
+function wallTop(world: World, at: FloorPoint): number {
+  const { openings, outOfCourtHeight, penthouses } = world.court;
+  if (at.x < 0) return outOfCourtHeight.main;
+  const opening = openings.find(
+    ({ wall, rect, post }) =>
+      wall === "side" &&
+      at.z > Math.min(rect.u0, post?.u0 ?? Infinity) &&
+      at.z < Math.max(rect.u1, post?.u1 ?? -Infinity),
+  );
+  return opening ? opening.rect.y0 : penthouses.edgeHeight - penthouses.bandeauHeight;
+}
+
+interface BoastFlight {
+  /** Height over the net. Falling short counts as below it, by how far it fell short. */
+  readonly over: number;
+  /** Where it first meets a wall, if it does. */
+  readonly wall: Vec3 | null;
+  /** Every wall it meets on the way is solid there, with room to spare. */
+  readonly clean: boolean;
+}
+
+/** The step for flying a boast (s): coarse, as planning one flies it many times. */
+const BOAST_STEP = 1 / 30;
+
+/** Flies a boast off the walls as far as the net. */
+function flyBoast(world: World, ball: BallState): BoastFlight {
+  const { ball: p, court, materials } = world;
+  const x = court.floor.width / 2 - p.radius;
+  let b = ball;
+  let wall: Vec3 | null = null;
+  let clean = true;
+  for (let i = 0; i < 150; i++) {
+    let next = flight(p, b, BOAST_STEP);
+    const side = Math.sign(next.position.x);
+    const hits = Math.abs(next.position.x) > x && next.velocity.x * side > 0;
+    if (hits) {
+      const k = (side * x - b.position.x) / (next.position.x - b.position.x);
+      next = flight(p, b, k * BOAST_STEP);
+    }
+    const [z0, z1] = [b.position.z, next.position.z];
+    if (z0 < 0 !== z1 < 0) {
+      const k = z0 / (z0 - z1);
+      const at = (c: "x" | "y") => b.position[c] + (next.position[c] - b.position[c]) * k;
+      return { over: at("y") - p.radius - netHeightAt(court, at("x")), wall, clean };
+    }
+    if (next.position.y < p.radius)
+      return { over: -netHeightAt(court, next.position.x) - Math.abs(z1), wall, clean };
+    if (hits) {
+      wall ??= next.position;
+      clean &&= next.position.y < wallTop(world, next.position) - p.radius - WALL_MARGIN;
+      next = collide(p, next, vec(-side, 0, 0), materials.wall);
+    }
+    b = next;
+  }
+  return { over: -Infinity, wall, clean: false };
+}
+
+/** The speeds (m/s) to try a boast at, in order. ⚠ verify */
+const BOAST_SPEEDS = [SHOT_STYLES.boast.speed!, 20, 24];
+/** The room a boast leaves over the net, and below an opening or the line (m). ⚠ verify */
+const BOAST_MARGIN = 0.5;
+const WALL_MARGIN = 0.03;
+
+/** Most times to plan a boast again for its new spin, and how little change (m/s) is enough. */
+const BOAST_ROUNDS = 5;
+const SETTLED = 0.2;
+
+interface Boast {
+  readonly velocity: Vec3;
+  readonly wall: Vec3;
+}
+
+/** The boast off the wall at `spot` at `speed`, if it gets over the net. */
+function boastOff(
+  world: World,
+  from: Vec3,
+  spin: Vec3,
+  spot: FloorPoint,
+  speed: number,
+): Boast | null {
+  // Below the galleries it has to be rising, so not from above them.
+  if (from.y > wallTop(world, spot)) return null;
+  const heading = vec(spot.x - from.x, 0, spot.z - from.z);
+  const fly = (e: number) =>
+    flyBoast(world, { position: from, velocity: launch(speed, e, heading), spin });
+  const e = solve((e) => fly(e).over - BOAST_MARGIN, -20 * DEG, 45 * DEG);
+  const { over, wall, clean } = fly(e);
+  if (!wall || !clean || over < BOAST_MARGIN / 2) return null;
+  return { velocity: launch(speed, e, heading), wall };
+}
+
 export interface ShotPlan {
+  /** Where it's aimed: on the floor, or for a boast, on the wall. */
   readonly target: Vec3;
   /** The racket, with the strike's quality applied. */
   readonly racket: Racket;
@@ -271,15 +385,38 @@ export function planShot(
 ): ShotPlan {
   const p = world.ball;
   const style = SHOT_STYLES[type];
-  const target = shotTarget(world, type, ball.position, end, aim);
-  const fixed =
-    style.elevation !== undefined ? { elevation: style.elevation * DEG } : { speed: style.speed! };
   let spin = ball.spin;
   let swing: Swing;
   const swingAt = (aimed: Vec3) => {
     swing = swingFor(p, ball, turnLeft(aimed, timing.pull), style.brush);
     spin = racketImpact(p, ball, { ...swing, player, timing: 1 }).spin;
   };
+  if (type === "boast") {
+    const spots = boastSpots(world, ball.position, end, aim);
+    const tries = spots.flatMap((spot) => BOAST_SPEEDS.map((speed) => ({ spot, speed })));
+    let target = vec(spots[0]!.x, ball.position.y, spots[0]!.z);
+    // As below, the spin changes with the swing. It never goes back to a try
+    // that failed, or it could swap between two for ever.
+    let last = ZERO;
+    for (let i = 0, next = 0; i < BOAST_ROUNDS; i++) {
+      let boast: Boast | null = null;
+      for (; next < tries.length; next++) {
+        const { spot, speed } = tries[next]!;
+        boast = boastOff(world, ball.position, spin, spot, speed);
+        if (boast) break;
+      }
+      target = boast?.wall ?? target;
+      const aimed =
+        boast?.velocity ?? aimAt(p, ball.position, target, spin, { speed: style.speed! });
+      swingAt(aimed);
+      if (!boast || length(sub(aimed, last)) < SETTLED) break;
+      last = aimed;
+    }
+    return { target, racket: { ...swing!, player, timing: timing.quality } };
+  }
+  const target = shotTarget(world, type, end, aim);
+  const fixed =
+    style.elevation !== undefined ? { elevation: style.elevation * DEG } : { speed: style.speed! };
   // The spin depends on the swing and the swing on the spin, so go round again.
   let aimed = ZERO;
   for (let i = 0; i < 2; i++) {
