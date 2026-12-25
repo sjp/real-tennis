@@ -16,6 +16,7 @@ import {
   planShot,
   shotTarget,
   SHOT_STYLES,
+  steadySwingFor,
   swingFor,
   turnLeft,
   type Swing,
@@ -52,6 +53,28 @@ describe("swingFor", () => {
     const out = racketImpact(p, incoming, { ...swing, player: "", timing: 1 });
     // Travelling +z, spin about -x is backspin.
     expect(out.spin.x).toBeLessThan(-50);
+  });
+});
+
+describe("steadySwingFor", () => {
+  const off = (ball: BallState, want: Vec3, swing: Swing) =>
+    length(sub(racketImpact(p, ball, { ...swing, player: "", timing: 1 }).velocity, want));
+
+  it("sends a fast ball where asked, where swingFor sends it anywhere", () => {
+    const want = vec(0, 6, 17);
+    for (const speed of [16, 18, 20, 24]) {
+      const ball = { ...incoming, velocity: vec(1, 0, -speed) };
+      expect(off(ball, want, swingFor(p, ball, want, 5))).toBeGreaterThan(1);
+      expect(off(ball, want, steadySwingFor(p, ball, want, 5))).toBeLessThan(0.05);
+    }
+  });
+
+  it("is the same swing for a ball that isn't fast", () => {
+    for (const speed of [2, 6, 10, 13]) {
+      const ball = { ...incoming, velocity: vec(1, 0, -speed) };
+      const want = vec(0, 6, 17);
+      expect(steadySwingFor(p, ball, want, 5)).toEqual(swingFor(p, ball, want, 5));
+    }
   });
 });
 
@@ -279,6 +302,84 @@ describe("shots over the net and under the ceiling", () => {
         expect(at.y).toBeGreaterThan(y0 + p.radius);
         expect(at.y).toBeLessThan((y0 + y1) / 2);
       }
+    });
+  });
+
+  describe("against a fast ball", () => {
+    const AIMS = [
+      IDLE.move,
+      { x: 0, y: 1 },
+      { x: 0, y: -1 },
+      { x: 0.7, y: 0.7 },
+      { x: -0.7, y: 0 },
+    ];
+    /** Balls volleyed at `speed`, dropping, flat and rising, straight and across, spinning or not. */
+    function volleys(end: Side, speed: number): BallState[] {
+      const back = end === "service" ? -1 : 1;
+      return [2, 8, 14].flatMap((d) =>
+        [0.3, 1.5].flatMap((y) =>
+          [-3.5, 1].flatMap((x) =>
+            [-0.25, 0.25].flatMap((up) =>
+              [0, 200].map((spin) => ({
+                position: vec(x, y, back * d),
+                velocity: vec(speed * up, speed * up, back * speed),
+                // Topspin, as a drive has.
+                spin: vec(back * spin, 0, 0),
+              })),
+            ),
+          ),
+        ),
+      );
+    }
+
+    it.each(ENDS)("gets every perfect cut from the %s end over and in court", (end) => {
+      for (const speed of [15, 20])
+        for (const aim of AIMS)
+          for (const ball of volleys(end, speed)) {
+            const { position: at, velocity: v, spin } = ball;
+            const what = JSON.stringify({ at, v, spin, aim });
+            const flight = flies(ball, plan("cut", ball, end, perfect, aim));
+            expect(`${what}: ${flight}`).toBe(`${what}: over`);
+          }
+    });
+
+    it("keeps nearly every cut with good timing in court", () => {
+      let lost = 0;
+      const all = ENDS.flatMap((end) => volleys(end, 18).map((ball) => ({ end, ball })));
+      for (const { end, ball } of all)
+        for (const error of [0.08, -0.08]) {
+          const racket = plan("cut", ball, end, grade(error, false));
+          if (flies(ball, racket, racket.timing) !== "over") lost++;
+        }
+      expect(lost / (2 * all.length)).toBeLessThan(0.05);
+    });
+
+    it("still often loses a cut with poor timing", () => {
+      let lost = 0;
+      const all = ENDS.flatMap((end) => volleys(end, 18).map((ball) => ({ end, ball })));
+      for (const { end, ball } of all)
+        for (const error of [0.14, -0.14]) {
+          const racket = plan("cut", ball, end, grade(error, false));
+          if (flies(ball, racket, racket.timing) !== "over") lost++;
+        }
+      expect(lost / (2 * all.length)).toBeGreaterThan(0.4);
+    });
+
+    it("leaves drives and lobs, and cuts of slower balls, as they were", () => {
+      const count = (type: "drive" | "cut" | "lob", speed: number) => {
+        const cleared = ENDS.flatMap((end) => volleys(end, speed).map((ball) => ({ end, ball })))
+          // Cuts and lobs that don't clear are corrected (242), as are cuts near the net.
+          .filter(({ ball }) => Math.abs(ball.position.z) >= 5)
+          .filter(
+            ({ end, ball }) =>
+              type === "drive" || flies(ball, straight(type, ball, end)) === "over",
+          );
+        for (const { end, ball } of cleared) same(plan(type, ball, end), straight(type, ball, end));
+        return cleared.length;
+      };
+      expect(count("drive", 18)).toBeGreaterThan(30);
+      expect(count("lob", 10)).toBeGreaterThan(10);
+      expect(count("cut", 12)).toBeGreaterThan(30);
     });
   });
 

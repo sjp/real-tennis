@@ -490,9 +490,9 @@ const NOT_LOST = 0.05;
  * The strokes to weigh up for a contact at `ball`, best kind first. The last
  * option is played whatever it's worth, so there's always a stroke.
  *
- * If it checks its usual cut, that has to be worth something too: against a
- * fast ball, even a clean one often flies out of court (253). Then it drives the
- * ball back instead, if that's better.
+ * If it checks its usual cut, that has to be worth something too, or else it
+ * drives the ball back instead, if that's better (253). A clean cut rarely loses
+ * the rest now (254), except by falling worse than a chase.
  */
 function strokesToTry(
   me: Athlete,

@@ -27,12 +27,48 @@ const UP = vec(0, 1, 0);
 /** A racket's face and swing, before the strike quality is known. */
 export type Swing = Omit<Racket, "player" | "timing">;
 
+/** How much of the miss each try at a swing puts right, and the most tries. */
+const QUICK = { gain: 0.8, tries: 40 };
+/** The same for a fast ball, where a small change of swing sends it off very differently. */
+const STEADY = { gain: 0.03, tries: 350 };
+/** A quick swing that sends the ball off this far (m/s) from what's wanted is no good. */
+const ASTRAY = 0.1;
+
+/** Tries swings until one sends `ball` off at `want`. `miss` is how far off (m/s) the last was. */
+function seekSwing(
+  p: BallParams,
+  ball: BallState,
+  want: Vec3,
+  brush: number,
+  side: number,
+  params: RacketParams,
+  { gain, tries }: typeof QUICK,
+): { readonly swing: Swing; readonly miss: number } {
+  let u = scale(sub(want, ball.velocity), 0.8);
+  let swing: Swing = { normal: normalize(u), velocity: u };
+  let miss = Infinity;
+  for (let i = 0; i < tries; i++) {
+    const normal = normalize(u);
+    const t = normalize(reject(DOWN, normal));
+    // The normal faces the ball, so this is left as the striker sees it.
+    const left = normalize(cross(UP, normal));
+    swing = { normal, velocity: madd(madd(u, t, brush), left, side) };
+    const out = racketImpact(p, ball, { ...swing, player: "", timing: 1 }, params);
+    const err = sub(want, out.velocity);
+    miss = length(err);
+    if (miss < 0.01) break;
+    u = madd(u, err, gain);
+  }
+  return { swing, miss };
+}
+
 /**
  * Finds the swing that sends `ball` off at `want`. `brush` is how fast the
  * racket slides down its own face: positive cuts under the ball for
  * backspin, negative rolls over it for topspin. `side` slides it across the
  * face, to the striker's left when positive, for sidespin. The spin that
- * results is whatever the contact gives.
+ * results is whatever the contact gives. Against a fast ball it can fail to
+ * settle, and send the ball anywhere; see `steadySwingFor`.
  */
 export function swingFor(
   p: BallParams,
@@ -42,20 +78,14 @@ export function swingFor(
   side = 0,
   params: RacketParams = standardRacket,
 ): Swing {
-  let u = scale(sub(want, ball.velocity), 0.8);
-  let swing: Swing = { normal: normalize(u), velocity: u };
-  for (let i = 0; i < 40; i++) {
-    const normal = normalize(u);
-    const t = normalize(reject(DOWN, normal));
-    // The normal faces the ball, so this is left as the striker sees it.
-    const left = normalize(cross(UP, normal));
-    swing = { normal, velocity: madd(madd(u, t, brush), left, side) };
-    const out = racketImpact(p, ball, { ...swing, player: "", timing: 1 }, params);
-    const err = sub(want, out.velocity);
-    if (length(err) < 0.01) break;
-    u = madd(u, err, 0.8);
-  }
-  return swing;
+  return seekSwing(p, ball, want, brush, side, params, QUICK).swing;
+}
+
+/** As `swingFor`, but looks again in smaller steps if that goes astray (254). */
+export function steadySwingFor(p: BallParams, ball: BallState, want: Vec3, brush: number): Swing {
+  const { swing, miss } = seekSwing(p, ball, want, brush, 0, standardRacket, QUICK);
+  if (miss < ASTRAY) return swing;
+  return seekSwing(p, ball, want, brush, 0, standardRacket, STEADY).swing;
 }
 
 /** Turns a horizontal direction towards the left by `angle` radians. */
@@ -397,7 +427,8 @@ function blocked(
  * driving a low ball close to the net is a mistake. One aimed deep from the
  * hazard end goes for the Dedans instead of the floor (252), but only from
  * where it would have cleared the net anyway. The aimed velocity is turned off
- * line by the timing's pull; a mishit then loses pace in `racketImpact`.
+ * line by the timing's pull; a mishit then loses pace in `racketImpact`. Only a
+ * well-timed cut copes with a fast ball (254).
  */
 export function planShot(
   world: World,
@@ -412,8 +443,10 @@ export function planShot(
   const style = SHOT_STYLES[type];
   let spin = ball.spin;
   let swing: Swing;
+  const timely = timing.grade === "perfect" || timing.grade === "good";
+  const find = type === "cut" && timely ? steadySwingFor : swingFor;
   const swingAt = (aimed: Vec3) => {
-    swing = swingFor(p, ball, turnLeft(aimed, timing.pull), style.brush);
+    swing = find(p, ball, turnLeft(aimed, timing.pull), style.brush);
     spin = racketImpact(p, ball, { ...swing, player, timing: 1 }).spin;
   };
   if (type === "boast") {

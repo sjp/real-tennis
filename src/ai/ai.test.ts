@@ -332,28 +332,27 @@ describe("returning a drive", () => {
     expect(reached.length / tries.length).toBeGreaterThan(0.75);
   });
 
-  it("drives back a ball its cut would send out of court", () => {
-    // Perfect in its stroke, so only the choice is tested.
-    const exact = (counter: number) => ({
-      ...AI_PRESETS.hard,
-      ambition: 0,
-      craft: 0,
-      drive: 0,
-      boast: 0,
-      timing: 0,
-      noise: 0,
-      aim: 0,
-      counter,
-    });
-    const out = (counter: number) =>
-      drives.filter((d) => {
+  // Perfect in its stroke, so only the choice is tested.
+  const exact = (counter: number) => ({
+    ...AI_PRESETS.hard,
+    ambition: 0,
+    craft: 0,
+    drive: 0,
+    boast: 0,
+    timing: 0,
+    noise: 0,
+    aim: 0,
+    counter,
+  });
+
+  it("cuts one back in court, whether or not it checks first (254)", () => {
+    for (const counter of [0, 1])
+      for (const d of drives) {
         const { hits, state } = play(d, "a", exact(counter), 1);
         expect(hits).toEqual(["a"]);
-        const o = state.rally.outcome;
-        return o?.kind === "point" && o.reason === "outOfCourt";
-      }).length;
-    expect(out(0)).toBeGreaterThan(0);
-    expect(out(1)).toBe(0);
+        expect(athleteOf(state, "a").shot).toBe("cut");
+        expect(state.rally.outcome).not.toMatchObject({ reason: "outOfCourt" });
+      }
   });
 });
 
