@@ -81,7 +81,7 @@ export function swingFor(
   return seekSwing(p, ball, want, brush, side, params, QUICK).swing;
 }
 
-/** As `swingFor`, but looks again in smaller steps if that goes astray (254). */
+/** As `swingFor`, but looks again in smaller steps if that goes astray (254, 255). */
 export function steadySwingFor(p: BallParams, ball: BallState, want: Vec3, brush: number): Swing {
   const { swing, miss } = seekSwing(p, ball, want, brush, 0, standardRacket, QUICK);
   if (miss < ASTRAY) return swing;
@@ -427,8 +427,8 @@ function blocked(
  * driving a low ball close to the net is a mistake. One aimed deep from the
  * hazard end goes for the Dedans instead of the floor (252), but only from
  * where it would have cleared the net anyway. The aimed velocity is turned off
- * line by the timing's pull; a mishit then loses pace in `racketImpact`. Only a
- * well-timed cut copes with a fast ball (254).
+ * line by the timing's pull; a mishit then loses pace in `racketImpact`. That's
+ * all bad timing does, however fast the ball (254, 255).
  */
 export function planShot(
   world: World,
@@ -443,10 +443,8 @@ export function planShot(
   const style = SHOT_STYLES[type];
   let spin = ball.spin;
   let swing: Swing;
-  const timely = timing.grade === "perfect" || timing.grade === "good";
-  const find = type === "cut" && timely ? steadySwingFor : swingFor;
   const swingAt = (aimed: Vec3) => {
-    swing = find(p, ball, turnLeft(aimed, timing.pull), style.brush);
+    swing = steadySwingFor(p, ball, turnLeft(aimed, timing.pull), style.brush);
     spin = racketImpact(p, ball, { ...swing, player, timing: 1 }).spin;
   };
   if (type === "boast") {

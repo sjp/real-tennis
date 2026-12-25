@@ -332,15 +332,25 @@ describe("shots over the net and under the ceiling", () => {
       );
     }
 
-    it.each(ENDS)("gets every perfect cut from the %s end over and in court", (end) => {
-      for (const speed of [15, 20])
-        for (const aim of AIMS)
-          for (const ball of volleys(end, speed)) {
-            const { position: at, velocity: v, spin } = ball;
-            const what = JSON.stringify({ at, v, spin, aim });
-            const flight = flies(ball, plan("cut", ball, end, perfect, aim));
-            expect(`${what}: ${flight}`).toBe(`${what}: over`);
-          }
+    it.each(ENDS)("gets every perfect cut and lob from the %s end over and in court", (end) => {
+      for (const type of ["cut", "lob"] as const)
+        for (const speed of [15, 20])
+          for (const aim of AIMS)
+            for (const ball of volleys(end, speed)) {
+              const { position: at, velocity: v, spin } = ball;
+              const what = JSON.stringify({ type, at, v, spin, aim });
+              const flight = flies(ball, plan(type, ball, end, perfect, aim));
+              expect(`${what}: ${flight}`).toBe(`${what}: over`);
+            }
+    });
+
+    it.each(ENDS)("gets drives from the %s end over, but not low, close ones", (end) => {
+      const drives = (low: boolean) =>
+        volleys(end, 24).filter(
+          ({ position: at }) => at.y < 0.5 === low && Math.abs(at.z) < 4 === low,
+        );
+      for (const ball of drives(true)) expect(flies(ball, plan("drive", ball, end))).toBe("net");
+      for (const ball of drives(false)) expect(flies(ball, plan("drive", ball, end))).toBe("over");
     });
 
     it("keeps nearly every cut with good timing in court", () => {
@@ -354,18 +364,34 @@ describe("shots over the net and under the ceiling", () => {
       expect(lost / (2 * all.length)).toBeLessThan(0.05);
     });
 
-    it("still often loses a cut with poor timing", () => {
-      let lost = 0;
-      const all = ENDS.flatMap((end) => volleys(end, 18).map((ball) => ({ end, ball })));
-      for (const { end, ball } of all)
-        for (const error of [0.14, -0.14]) {
-          const racket = plan("cut", ball, end, grade(error, false));
-          if (flies(ball, racket, racket.timing) !== "over") lost++;
-        }
-      expect(lost / (2 * all.length)).toBeGreaterThan(0.4);
+    /** The share of shots lost when `error` seconds out, from low volleys that leave little room. */
+    const lostAt = (type: "cut" | "lob", speed: number, error: number) => {
+      const all = ENDS.flatMap((end) =>
+        volleys(end, speed)
+          .filter((ball) => ball.position.y < 0.5)
+          .map((ball) => ({ end, ball })),
+      );
+      const lost = all.flatMap(({ end, ball }) =>
+        [error, -error].filter((e) => {
+          const racket = plan(type, ball, end, grade(e, false));
+          return flies(ball, racket, racket.timing) !== "over";
+        }),
+      );
+      return lost.length / (2 * all.length);
+    };
+
+    it("loses a cut or lob with poor timing only for the timing", () => {
+      for (const type of ["cut", "lob"] as const) {
+        expect(lostAt(type, 18, 0.12)).toBeLessThan(0.1);
+        expect(lostAt(type, 18, 0.14)).toBeLessThan(0.1);
+        // The worst timing still costs some rests, and more off a faster ball.
+        expect(lostAt(type, 18, 0.16)).toBeGreaterThan(0.02);
+        expect(lostAt(type, 22, 0.16)).toBeGreaterThan(0.1);
+        expect(lostAt(type, 22, 0.16)).toBeLessThan(0.25);
+      }
     });
 
-    it("leaves drives and lobs, and cuts of slower balls, as they were", () => {
+    it("leaves shots of slower balls as they were", () => {
       const count = (type: "drive" | "cut" | "lob", speed: number) => {
         const cleared = ENDS.flatMap((end) => volleys(end, speed).map((ball) => ({ end, ball })))
           // Cuts and lobs that don't clear are corrected (242), as are cuts near the net.
@@ -536,19 +562,24 @@ describe("boasts", () => {
     return { crossed, outcome: rest.outcome, first: events[0]! };
   }
 
-  const ball = (x: number, y: number, z: number): BallState => ({
+  const ball = (x: number, y: number, z: number, speed = 6): BallState => ({
     position: vec(x, y, z),
-    velocity: vec(0, 1, Math.sign(z) * 6),
+    velocity: vec(0, 1, Math.sign(z) * speed),
     spin: ZERO,
   });
 
-  it.each(["service", "hazard"] as const)("get over the net from all over the %s end", (end) => {
+  it.each([
+    ["service", 6],
+    ["service", 18],
+    ["hazard", 6],
+    ["hazard", 18],
+  ] as const)("get over the net from all over the %s end, off a ball at %d m/s", (end, speed) => {
     const back = end === "service" ? -1 : 1;
     for (const y of [0, -1, 1])
       for (const d of [2, 4, 6, 8, 10, 12])
         for (const h of [0.5, 1, 1.5])
           for (const x of [-3.5, -1.5, 0, 1.5, 3.5]) {
-            const { crossed, outcome, first } = play(ball(x, h, back * d), end, { x: 0, y });
+            const { crossed, outcome, first } = play(ball(x, h, back * d, speed), end, { x: 0, y });
             const what = `aim ${String(y)} from ${String(x)}, ${String(h)}, ${String(d)}`;
             // It lays a chase or wins outright, but never loses the rest.
             const other = end === "service" ? "b" : "a";
