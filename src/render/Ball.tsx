@@ -76,7 +76,11 @@ function seamTexture(): DataTexture {
   return t;
 }
 
+/** The cover, made once and shared. */
 let cover: DataTexture | null = null;
+function ballCover(): DataTexture {
+  return (cover ??= seamTexture());
+}
 
 /** Points along the trail. */
 const TRAIL = 12;
@@ -100,7 +104,11 @@ function trailGeometry(): BufferGeometry {
   return g;
 }
 
+/** The trail's ribbon, made once and shared. */
 let ribbon: BufferGeometry | null = null;
+function trailRibbon(): BufferGeometry {
+  return (ribbon ??= trailGeometry());
+}
 
 const UP = new Vector3(0, 0, 1);
 
@@ -228,8 +236,8 @@ export const BallMesh = memo(function BallMesh({ ball }: { ball: RefObject<Drawn
         <sphereGeometry args={[world.ball.radius, 16, 12]} />
         {/* Lit a little from within, so its far side stands out from the walls and roof. */}
         <meshStandardMaterial
-          map={(cover ??= seamTexture())}
-          emissiveMap={cover}
+          map={ballCover()}
+          emissiveMap={ballCover()}
           emissive="white"
           emissiveIntensity={0.3}
         />
@@ -239,7 +247,7 @@ export const BallMesh = memo(function BallMesh({ ball }: { ball: RefObject<Drawn
         <meshBasicMaterial map={blobShadow()} transparent depthWrite={false} />
       </mesh>
       {!reduced && (
-        <mesh ref={trail} geometry={(ribbon ??= trailGeometry())} frustumCulled={false}>
+        <mesh ref={trail} geometry={trailRibbon()} frustumCulled={false}>
           <meshBasicMaterial
             color="#f5f0e1"
             vertexColors
