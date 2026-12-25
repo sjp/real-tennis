@@ -3,7 +3,7 @@ import { HIGH, idealOffset, LOW, serveMiss, type Athlete } from "../game/player.
 import { clampMove, IDLE, SHOT_TYPES, type InputState, type ShotType } from "../input/input.ts";
 import { clampToEnd, forwardZ, move, standardPlayer } from "../player/movement.ts";
 import { planShot } from "../player/shot.ts";
-import { grade, SWING_TIME } from "../player/timing.ts";
+import { grade, POOR, SWING_TIME } from "../player/timing.ts";
 import { rally, type PlayerId, type RallyOutcome, type RallyState } from "../rules/rally.ts";
 import type { SimEvent } from "../sim/events.ts";
 import { closestOnSegment } from "../sim/contact.ts";
@@ -72,8 +72,8 @@ const HORIZON = 4;
 const HORIZON_STEPS = Math.round(HORIZON / STEP);
 /** Candidate contacts are checked every few steps. */
 const SAMPLE = 4;
-/** Spare time it wants in hand when running to a ball. */
-const SPARE = 0.1;
+/** Once it has a contact after the bounce, it looks for a better one this many samples apart. */
+const SKIP = 3;
 const params = standardPlayer;
 
 /** A normal variate, from `random` in [0, 1). */
@@ -100,18 +100,21 @@ function runTo(me: Athlete, to: FloorPoint, speed: number): InputState {
   return { ...IDLE, move: clampMove(-dx * f * k, dz * f * k) };
 }
 
+/** How far from its end wall it waits between shots (m). ⚠ verify */
+const BACK: Readonly<Record<Side, number>> = { service: 3.5, hazard: 5 };
+
 /**
- * Where it waits between shots: the middle of its end, 5 m from the end wall.
- * Defending a short chase at the service end, it waits nearer the Dedans
- * wall, 2 m in front of the chase, to reach the balls that would beat it.
- * ⚠ verify
+ * Where it waits between shots: the middle of its end, 5 m from the end wall at
+ * the hazard end. At the service end it's nearer the wall, to guard the Dedans:
+ * a drive at it is too high to reach until it's almost there (253). Defending a
+ * chase of a yard or so, it waits nearer still. ⚠ verify
  */
 export function basePosition(world: World, end: Side, rest: RallyState | null = null): FloorPoint {
   const chase = rest?.setup.playingFor?.mark;
   const back =
     chase?.side === "service" && end === "service"
-      ? Math.min(5, Math.max(3, chase.distance + 2))
-      : 5;
+      ? Math.min(BACK.service, Math.max(3, chase.distance + 2))
+      : BACK[end];
   return { x: 0.5, z: -forwardZ(end) * (world.court.floor.length / 2 - back) };
 }
 
@@ -178,10 +181,41 @@ const MISSED = Math.round(0.3 / STEP);
 const TAIL = 2 * SAMPLE + MISSED;
 /** How close to its spot it must be at contact to call a ball reachable. */
 const ARRIVE = 0.5;
-/** How close it must be SPARE before contact to be settled for the stroke. */
-const SETTLED = 0.2;
 /** How far its spot can be pushed in by the walls and still give a fair swing. */
 const CRAMPED = 0.4;
+
+/**
+ * Above HIGH, a ball can still be reached, only less comfortably. One going into
+ * the Dedans is often this high until it's nearly there (253).
+ */
+const STRETCH_UP = 0.2;
+
+/** The time (s) it wants on its spot before contact. With less, its stroke is hurried. ⚠ verify */
+const SET = 0.4;
+/** How much a stroke with no time to get set adds to the spread of its timing. ⚠ verify */
+const HURRY = 2;
+/** How far a ball can have gone past the racket before it's missed (m). ⚠ verify */
+const PASSING = 1.2;
+/** A contact this unlikely to be mistimed is good enough, so it looks no further. ⚠ verify */
+const SURE = 0.1;
+
+/** The spread of its swing timing when it gets to its spot `spare` seconds before contact. */
+function timingSpread(preset: AiPreset, spare: number): number {
+  return preset.timing * (1 + HURRY * Math.min(1, Math.max(0, 1 - spare / SET)));
+}
+
+/**
+ * How likely it is to mistime a ball, as a score from 0 (never) to 2. A fast
+ * ball is soon past the racket, and one with little time `left` in play can't be
+ * hit late. If it's still `off` its spot at contact (m), the ball is best placed
+ * sooner or later than it planned, by more the slower it crosses the floor.
+ */
+function mistiming(v: Vec3, off: number, left: number, spread: number): number {
+  const early = Math.min(POOR, PASSING / length(v)) - off / Math.hypot(v.x, v.z);
+  const late = Math.min(early, left);
+  const miss = (room: number) => (room > 0 ? Math.exp(-((room / spread) ** 2) / 2) : 1);
+  return miss(early) + miss(late);
+}
 
 /** The input `strike` gives to run to `stand`: a sprint while it's far. */
 function runFor(me: Athlete, stand: FloorPoint, speed: number): InputState {
@@ -552,6 +586,8 @@ function makePlan(
   // Leaving it: what the rules engine says happens if nobody touches it.
   let left = view.rally;
   let stop = HORIZON_STEPS;
+  /** When it's too late to play the ball. */
+  let over = HORIZON_STEPS;
   for (let i = 0, s = sim; i < stop && s.captured === null && !s.asleep; i++) {
     const r = step(world, s);
     s = r.state;
@@ -560,8 +596,12 @@ function makePlan(
       events.push(e);
       left = rally(left, e).state;
     }
-    if (left.outcome && stop === HORIZON_STEPS) stop = Math.min(stop, i + 1 + TAIL);
+    if (left.outcome && stop === HORIZON_STEPS) {
+      over = i + 1;
+      stop = Math.min(stop, over + TAIL);
+    }
   }
+  over = Math.min(over, states.length - 1);
   const path = states.map((s) => s.ball.position);
   const f = forwardZ(me.end);
   const base = basePosition(world, me.end, view.rally);
@@ -570,13 +610,13 @@ function makePlan(
   const dist = (s: FloorPoint) => Math.hypot(s.x - pos.x, s.z - pos.z);
   /** The rest as it stands at contact, before the stroke. */
   type Candidate = { t: number; i: number; stand: FloorPoint; rest: RallyState };
-  let first: Candidate | null = null;
-  let afterBounce: Candidate | null = null;
-  // Best of all: after the bounce, with time to get set.
-  let settled: Candidate | null = null;
+  // The contact it's least likely to mistime. If two are as good, after the bounce.
+  let target: Candidate | null = null;
+  let least = Infinity;
+  let sure = false;
   let judging = view.rally;
   let next = 0;
-  for (let i = SAMPLE; i < path.length && !settled; i += SAMPLE) {
+  for (let i = SAMPLE; i < path.length && !sure; i += target?.rest.drop ? SKIP * SAMPLE : SAMPLE) {
     const t = now + i * STEP;
     while (next < events.length && events[next]!.time <= t) {
       judging = rally(judging, events[next]!).state;
@@ -584,7 +624,7 @@ function makePlan(
     }
     if (judging.outcome) break;
     const p = path[i]!;
-    if (p.y < LOW + 0.1 || p.y > HIGH - 0.2 || p.z * f > 0) continue;
+    if (p.y < LOW + 0.1 || p.y > HIGH + STRETCH_UP || p.z * f > 0) continue;
     const legal = !rally(judging, {
       type: "racketHit",
       player: me.id,
@@ -600,6 +640,8 @@ function makePlan(
     // Somewhere it can stand: not too cramped by a wall or the net.
     const stand = clampToEnd(world.court, params, me.end, ideal);
     if (Math.hypot(stand.x - ideal.x, stand.z - ideal.z) > CRAMPED) continue;
+    // Further than it could run flat out, so there's no need to work out its run.
+    if (dist(stand) - ARRIVE > params.sprintSpeed * preset.speed * (t - now)) continue;
     const run = runPath(world, me, stand, preset.speed, Math.ceil((i + MISSED) / SAMPLE));
     // Too far to get there by contact.
     const at = (k: number) => {
@@ -609,15 +651,21 @@ function makePlan(
     if (at(i) > ARRIVE) continue;
     // Clear of the ball until just after contact, in case of a miss.
     if (inTheWay(path, i + MISSED, run)) continue;
-    const c = { t, i, stand, rest: judging };
-    first ??= c;
-    if (judging.drop === null) continue;
-    afterBounce ??= c;
-    if (at(i - SPARE / STEP) <= SETTLED) settled = c;
+    const there = run.findIndex((q) => Math.hypot(q.x - stand.x, q.z - stand.z) <= ARRIVE);
+    const spare = t - now - there * SAMPLE * STEP;
+    const bounced = judging.drop !== null;
+    const risk = Math.max(
+      SURE,
+      mistiming(states[i]!.ball.velocity, at(i), (over - i) * STEP, timingSpread(preset, spare)),
+    );
+    if (risk < least || (risk === least && bounced)) {
+      least = risk;
+      target = { t, i, stand, rest: judging };
+    }
+    sure = bounced && least === SURE;
   }
 
   const leave = outcomeValue(world, left.outcome, me.id, me.end);
-  const target = settled ?? afterBounce ?? first;
   // Defending a chase, it weighs up every ball it can, since a ball that
   // falls worse than the chase wins it the rest.
   const chase = view.rally.setup.playingFor;
@@ -642,7 +690,7 @@ function makePlan(
   const stand = inTheWay(path, target.i + MISSED, run) ? target.stand : guess;
   // A hurried stroke is harder to time.
   const there = run.findIndex((q) => Math.hypot(q.x - stand.x, q.z - stand.z) <= ARRIVE);
-  const hurry = ((there < 0 ? run.length : there) * SAMPLE * STEP) / ahead;
+  const spare = there < 0 ? 0 : ahead - there * SAMPLE * STEP;
   const struck = sim.lastHitTime;
   const kept = previous?.chosenFor === struck ? previous : null;
   // Every random number is drawn now, in this order, however long it takes to
@@ -661,7 +709,8 @@ function makePlan(
       };
   return {
     stand,
-    swingAt: target.t - SWING_TIME + gaussian(random) * preset.timing * (1 + 2 * hurry),
+    // If it's already late, it swings at once.
+    swingAt: Math.max(now, target.t - SWING_TIME + gaussian(random) * timingSpread(preset, spare)),
     stroke: kept?.stroke ?? { shot: me.shot, aim: IDLE.move },
     choosing,
     chosenFor: struck,

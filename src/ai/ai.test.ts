@@ -5,9 +5,10 @@ import { athleteOf, playStep, startPlay, type PlayState } from "../game/play.ts"
 import { idealOffset, playerCapsule, serveMiss, type Athlete } from "../game/player.ts";
 import { IDLE, type InputState } from "../input/input.ts";
 import { SERVE_STYLES, serveSpot, toss } from "../player/serve.ts";
-import { aimAt } from "../player/shot.ts";
-import { SWING_TIME } from "../player/timing.ts";
-import { startRally } from "../rules/rally.ts";
+import { aimAt, planShot } from "../player/shot.ts";
+import { grade, SWING_TIME } from "../player/timing.ts";
+import { rally, startRally, type RallyState } from "../rules/rally.ts";
+import { hit } from "../sim/racket.ts";
 import { vec, ZERO } from "../sim/vec.ts";
 import { createWorld, initialState, predict, STEP } from "../sim/world.ts";
 import {
@@ -147,8 +148,8 @@ describe("the AI", () => {
       sim: initialState({ position: from, velocity, spin: ZERO }, start.sim.time),
       rally: startRally(start.rally.setup, "a"),
     };
-    // Timed perfectly, so only the decision is tested, not its stroke.
-    const sure = (judgement: number) => ({ ...AI_PRESETS.hard, judgement, timing: 0 });
+    // Perfectly placed and timed, so only the decision is tested, not its stroke.
+    const sure = (judgement: number) => ({ ...AI_PRESETS.hard, judgement, timing: 0, noise: 0 });
     // Without weighing it up, it plays the ball.
     expect(play(struck, "b", sure(0), 1).hits).toEqual(["b"]);
     const { hits, state } = play(struck, "b", sure(1), 1);
@@ -292,6 +293,39 @@ describe("choosing a stroke", () => {
   });
 });
 
+describe("returning a drive", () => {
+  const start = startPlay(world, config, () => 0.2, labels).state;
+  /** Player b's clean drive for the Dedans from `x`, `back` from the net, with a waiting there. */
+  const driven = (x: number, back: number): PlayState => {
+    const ball = { position: vec(x, 0.9, back), velocity: vec(0, 0, 5), spin: ZERO };
+    const aim = { x: 0, y: 1 };
+    const { racket } = planShot(world, "b", "drive", ball, "hazard", aim, grade(0, false));
+    const rest = { ...startRally(start.rally.setup, "a"), crossed: true, drop: "hazard" as const };
+    const struck = hit(world.ball, initialState(ball, start.sim.time), racket);
+    return {
+      ...start,
+      athletes: start.athletes.map((a) =>
+        a.id === "a"
+          ? {
+              ...a,
+              serve: null,
+              motion: { position: basePosition(world, "service"), velocity: { x: 0, z: 0 } },
+            }
+          : a,
+      ) as never,
+      sim: struck.state,
+      rally: struck.events.reduce<RallyState>((r, e) => rally(r, e).state, rest),
+    };
+  };
+  const drives = [-2, 0, 2].flatMap((x) => [6, 8, 10].map((back) => driven(x, back)));
+
+  it("goes into the Dedans if it's left", () => {
+    const idle = { ...AI_PRESETS.hard, reaction: 60 };
+    for (const d of drives)
+      expect(play(d, "a", idle, 1).state.rally.outcome).toMatchObject({ reason: "dedans" });
+  });
+});
+
 describe("playing off a chase", () => {
   const start = startPlay(world, config, () => 0.2, labels).state;
   // Playing off a chase of a yard at the service end: a defends it there.
@@ -370,8 +404,8 @@ describe("gaussian", () => {
 describe("basePosition", () => {
   const hl = court.floor.length / 2;
 
-  it("waits in the middle of its own end, 5 m from the end wall", () => {
-    expect(basePosition(world, "service")).toEqual({ x: 0.5, z: -(hl - 5) });
+  it("waits in the middle of its own end, nearer the wall where it guards the Dedans", () => {
+    expect(basePosition(world, "service")).toEqual({ x: 0.5, z: -(hl - 3.5) });
     expect(basePosition(world, "hazard")).toEqual({ x: 0.5, z: hl - 5 });
   });
 
@@ -384,10 +418,10 @@ describe("basePosition", () => {
         playingFor: chaseName(court, { side, distance }),
       });
     expect(basePosition(world, "service", rest("service", 0.5))).toEqual({ x: 0.5, z: -(hl - 3) });
-    expect(basePosition(world, "service", rest("service", 2))).toEqual({ x: 0.5, z: -(hl - 4) });
+    expect(basePosition(world, "service", rest("service", 2))).toEqual({ x: 0.5, z: -(hl - 3.5) });
     // A long chase, or one at the other end, leaves it in the middle.
-    expect(basePosition(world, "service", rest("service", 6))).toEqual({ x: 0.5, z: -(hl - 5) });
-    expect(basePosition(world, "service", rest("hazard", 1))).toEqual({ x: 0.5, z: -(hl - 5) });
+    expect(basePosition(world, "service", rest("service", 6))).toEqual({ x: 0.5, z: -(hl - 3.5) });
+    expect(basePosition(world, "service", rest("hazard", 1))).toEqual({ x: 0.5, z: -(hl - 3.5) });
   });
 });
 
@@ -485,6 +519,23 @@ describe("the AI's input", () => {
       expect(plans).toBeGreaterThan(3);
     },
   );
+});
+
+describe("a swing it judges too late", () => {
+  it("is made at once, not given up", () => {
+    // Its timing is so bad that it often thinks it should have swung already.
+    const wild = { ...AI_PRESETS.medium, timing: 0.4 };
+    let at: number | null = null;
+    /** How far in the past each new plan's swing is, when it's made. */
+    const late: number[] = [];
+    watch({ a: wild, b: AI_PRESETS.hard }, 1, 240, ({ me, sim }, _, { plan }) => {
+      if (me.id !== "a" || !plan || plan.swingAt === at) return;
+      at = plan.swingAt;
+      if (at !== null && !me.serve) late.push(sim.time - at);
+    });
+    expect(late.filter((l) => l === 0).length).toBeGreaterThan(0);
+    expect(Math.max(...late)).toBe(0);
+  });
 });
 
 describe("weighing up strokes", () => {
