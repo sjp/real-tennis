@@ -20,6 +20,8 @@ export interface AiPreset {
   readonly drive: number;
   /** The same for a boast, at a ball near enough to the net. */
   readonly boast: number;
+  /** How often it checks that its usual cut won't lose the rest, and drives instead if it would. */
+  readonly counter: number;
   /** How often it weighs up letting the ball go. */
   readonly judgement: number;
   /** It lets the ball go when leaving it is worth more than this (0 to 1). */
@@ -38,6 +40,7 @@ export const AI_PRESETS: Readonly<Record<AiLevel, AiPreset>> = {
     ambition: 0.05,
     drive: 0.003,
     boast: 0.01,
+    counter: 0.1,
     craft: 0.1,
     judgement: 0.1,
     keep: 0.6,
@@ -52,6 +55,7 @@ export const AI_PRESETS: Readonly<Record<AiLevel, AiPreset>> = {
     ambition: 0.15,
     drive: 0.055,
     boast: 0.23,
+    counter: 1,
     craft: 0.5,
     judgement: 0.5,
     keep: 0.6,
@@ -66,6 +70,7 @@ export const AI_PRESETS: Readonly<Record<AiLevel, AiPreset>> = {
     ambition: 0.3,
     drive: 0.125,
     boast: 0.45,
+    counter: 1,
     craft: 0.9,
     judgement: 0.95,
     keep: 0.6,

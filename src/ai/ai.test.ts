@@ -324,6 +324,30 @@ describe("returning a drive", () => {
     for (const d of drives)
       expect(play(d, "a", idle, 1).state.rally.outcome).toMatchObject({ reason: "dedans" });
   });
+
+  it("drives back a ball its cut would send out of court", () => {
+    // Perfect in its stroke, so only the choice is tested.
+    const exact = (counter: number) => ({
+      ...AI_PRESETS.hard,
+      ambition: 0,
+      craft: 0,
+      drive: 0,
+      boast: 0,
+      timing: 0,
+      noise: 0,
+      aim: 0,
+      counter,
+    });
+    const out = (counter: number) =>
+      drives.filter((d) => {
+        const { hits, state } = play(d, "a", exact(counter), 1);
+        expect(hits).toEqual(["a"]);
+        const o = state.rally.outcome;
+        return o?.kind === "point" && o.reason === "outOfCourt";
+      }).length;
+    expect(out(0)).toBeGreaterThan(0);
+    expect(out(1)).toBe(0);
+  });
 });
 
 describe("playing off a chase", () => {

@@ -331,7 +331,7 @@ const CLEAN = grade(0, false);
  * Steps of a struck ball's flight forecast in one step of play. A stroke is at
  * least SWING_TIME away when it's planned, 60 steps, and each forecast takes
  * at most three: one to plan the shot and two to fly it. So there's time for
- * 19, and `strokesToTry` never gives more than 12.
+ * 19, and `strokesToTry` never gives more than 15.
  */
 const FORECAST_SLICE = FORECAST_STEPS / 2;
 
@@ -481,9 +481,18 @@ const DRIVES: Readonly<
 const BOAST_RANGE = 8;
 const BOAST_WORTH = 0.5;
 
+/** Aim along the court for driving back a ball its usual cut would lose. ⚠ verify */
+const DRIVE_BACK = 0.2;
+/** The least a stroke's forecast is worth if it doesn't lose the rest. */
+const NOT_LOST = 0.05;
+
 /**
  * The strokes to weigh up for a contact at `ball`, best kind first. The last
  * option is played whatever it's worth, so there's always a stroke.
+ *
+ * If it checks its usual cut, that has to be worth something too: against a
+ * fast ball, even a clean one often flies out of court (253). Then it drives the
+ * ball back instead, if that's better.
  */
 function strokesToTry(
   me: Athlete,
@@ -493,6 +502,11 @@ function strokesToTry(
   random: () => number,
 ): readonly Option[] {
   const options: Option[] = [];
+  const usual = (strokes: readonly Stroke[]): readonly Option[] => {
+    if (random() >= preset.counter) return [...options, { strokes, worth: 0 }];
+    const back = strokesOf("drive", [strokes[0]!.aim.x], [DRIVE_BACK]);
+    return [...options, { strokes, worth: NOT_LOST }, { strokes: [...back, ...strokes], worth: 0 }];
+  };
   const chase = rest.setup.playingFor;
   const attacking = chase !== null && chase.mark.side !== me.end;
   // A change from the cut, when the ball suits it.
@@ -507,8 +521,7 @@ function strokesToTry(
     const x = (random() - 0.5) * 1.2;
     // Defending: a Fall anywhere on the attacker's side wins (Law 9.3(b)),
     // so a safe cut, not too deep.
-    if (!attacking)
-      return [...options, { strokes: strokesOf("cut", [x], [random() * 0.4 - 0.1]), worth: 0 }];
+    if (!attacking) return usual(strokesOf("cut", [x], [random() * 0.4 - 0.1]));
     // Attacking: whichever stroke its forecast says beats the chase.
     options.push({ strokes: strokesOf("cut", [x], BEAT_CHASE[me.end]), worth: 1 });
   }
@@ -519,13 +532,13 @@ function strokesToTry(
   // hard to beat when they change ends.
   if (!attacking && me.end === "hazard" && random() < preset.craft) {
     const x = (random() - 0.5) * 1.2;
-    return [...options, { strokes: strokesOf("cut", [x], SHORT_CHASE), worth: 0 }];
+    return usual(strokesOf("cut", [x], SHORT_CHASE));
   }
   // A safe cut deep to the far end: a good chase, beyond the Service Line,
   // or better than the chase being played for.
   const x = (random() - 0.5) * 1.2;
   const y = attacking ? 1 : 0.4 + random() * 0.6;
-  return [...options, { strokes: strokesOf("cut", [x], [y]), worth: 0 }];
+  return usual(strokesOf("cut", [x], [y]));
 }
 
 /**
