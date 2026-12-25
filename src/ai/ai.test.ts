@@ -325,6 +325,13 @@ describe("returning a drive", () => {
       expect(play(d, "a", idle, 1).state.rally.outcome).toMatchObject({ reason: "dedans" });
   });
 
+  it("gets a racket to most drives at the Dedans at Hard", () => {
+    const seeds = [1, 2, 3, 4, 5, 6];
+    const tries = seeds.flatMap((seed) => drives.map((d) => play(d, "a", AI_PRESETS.hard, seed)));
+    const reached = tries.filter((t) => t.hits.length > 0);
+    expect(reached.length / tries.length).toBeGreaterThan(0.75);
+  });
+
   it("drives back a ball its cut would send out of court", () => {
     // Perfect in its stroke, so only the choice is tested.
     const exact = (counter: number) => ({

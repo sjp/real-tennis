@@ -189,7 +189,7 @@ describe("the arm in a match", () => {
     const gaps: Record<(typeof ids)[number], number[]> = { auto: [], swing: [] };
     // Over the most the arm turns (25 rad/s) and the shoulder slides (3 m/s).
     const fastest = { turn: -Infinity, slide: -Infinity };
-    for (let i = 1; s.sim.time < 60; i++) {
+    for (let i = 1; s.sim.time < 120; i++) {
       const inputs = Object.fromEntries(
         ids.map((id) => {
           const a = athleteOf(s, id);
